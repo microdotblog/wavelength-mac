@@ -67,7 +67,7 @@ struct MicropubTests {
 
   @Test func updateBodyReplacesPropertiesAsArrays() throws {
     let body = Micropub.updateBody(
-      Micropub.PostUpdate(url: " https://a/1 ", title: "T", content: "C", status: " ", summary: " S ", categories: ["x", ""], audioURL: "https://a/n.m4a"),
+      Micropub.PostUpdate(url: " https://a/1 ", title: "T", content: "C", status: " ", summary: " S ", categories: ["x", ""]),
       destination: "https://me.blog/"
     )
     let replace = try #require(body["replace"] as? JSONObject)
@@ -78,17 +78,23 @@ struct MicropubTests {
     #expect(replace["post-status"] as? [String] == ["published"])
     #expect(replace["summary"] as? [String] == ["S"])
     #expect(replace["category"] as? [String] == ["x"])
-    #expect(replace["audio"] as? [String] == ["https://a/n.m4a"])
+    #expect(replace["content"] as? [String] == ["C"])
   }
 
-  @Test func updateBodyOmitsAudioWhenRemovingNarration() {
-    let body = Micropub.updateBody(
-      Micropub.PostUpdate(url: "u", title: "", content: "", status: "published", summary: "", categories: []),
-      destination: nil
-    )
+  @Test func narrationUpdatesSendOnlyTheNarrationProperty() throws {
+    let destination = "https://me.blog/"
+    let url = "https://me.blog/post"
+    let audioURL = "https://cdn.example.com/narration.m4a"
 
-    #expect((body["replace"] as? JSONObject)?["audio"] == nil)
-    #expect(body["mp-destination"] == nil)
+    let attach = Micropub.narrationUpdateBody(postURL: url, audioURL: audioURL, destination: destination)
+    #expect(attach["action"] as? String == "update")
+    #expect(attach["url"] as? String == url)
+    #expect(attach["mp-destination"] as? String == destination)
+    #expect(attach["replace"] as? [String: [String]] == ["mp-narration": [audioURL]])
+
+    let remove = Micropub.narrationUpdateBody(postURL: url, audioURL: nil, destination: nil)
+    #expect(remove["replace"] as? [String: [String]] == ["mp-narration": []])
+    #expect(remove["mp-destination"] == nil)
   }
 
   @Test func multipartBodyCarriesDestinationAndFile() throws {

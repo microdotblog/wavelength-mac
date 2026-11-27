@@ -55,38 +55,19 @@ struct PostContentTests {
   }
 
   @Test func classifiesHiddenAudioAsNarrated() {
-    let content = PostContent.applyNarration(to: "<p>Hello</p>", audioURL: "https://cdn/n.m4a")
+    let content = #"<audio src="https://cdn/n.m4a?a=1&amp;b=2" preload="metadata" style="display: none"></audio><p>Hello</p>"#
     #expect(PostContent.kind(of: content) == .narrated)
-    #expect(PostContent.narrationAudioURL(in: content) == "https://cdn/n.m4a")
+    #expect(PostContent.narrationAudioURL(in: content) == "https://cdn/n.m4a?a=1&b=2")
   }
 
   @Test func classifiesPlainTextAsPost() {
     #expect(PostContent.kind(of: "Just words") == .post)
   }
 
-  @Test func applyingNarrationReplacesAnExistingHiddenTag() {
-    let first = PostContent.applyNarration(to: "Body", audioURL: "https://a/1.m4a")
-    let second = PostContent.applyNarration(to: first, audioURL: "https://a/2.m4a")
-
-    #expect(second == "<audio src=\"https://a/2.m4a\" preload=\"metadata\" style=\"display: none\"></audio>\nBody")
-  }
-
-  @Test func removingNarrationKeepsVisibleAudio() {
-    let content = "<audio src=\"ep.mp3\" controls></audio>\n" + PostContent.narrationAudioTag(for: "https://a/n.m4a")
-    let stripped = PostContent.applyNarration(to: content, audioURL: "")
-
-    #expect(stripped == "<audio src=\"ep.mp3\" controls></audio>")
-    #expect(PostContent.kind(of: stripped) == .podcast)
-  }
-
-  @Test func narrationOfAnEmptyPostIsJustTheTag() {
-    #expect(PostContent.applyNarration(to: "", audioURL: "u") == PostContent.narrationAudioTag(for: "u"))
-  }
-
   @Test func teleprompterStripsAudioAndEscapesTitle() {
     let html = NarrateHTML.build(
       title: "Tom & <Jerry>",
-      content: "<p>Read me</p>" + PostContent.narrationAudioTag(for: "x"),
+      content: #"<p>Read me</p><audio src="x" style="display: none"></audio>"#,
       palette: .light
     )
 
@@ -119,7 +100,7 @@ struct PostContentTests {
     """
     let html = NarrateHTML.build(
       title: "",
-      content: PostContent.narrationAudioTag(for: "https://example.com/audio.m4a") + "\n" + content,
+      content: #"<audio src="https://example.com/audio.m4a" style="display: none"></audio>"# + "\n" + content,
       palette: .light
     )
 

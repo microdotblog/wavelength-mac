@@ -44,20 +44,8 @@ nonisolated enum PostContent {
     return .post
   }
 
-  static func narrationAudioTag(for url: String) -> String {
-    "<audio src=\"\(url.trimmingCharacters(in: .whitespaces))\" preload=\"metadata\" style=\"display: none\"></audio>"
-  }
-
   static func stripAudioTags(_ content: String) -> String {
     content.replacing(audioElement, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
-  static func stripHiddenAudioTags(_ content: String) -> String {
-    content
-      .replacing(audioElement) { match in
-        isHidden(String(match.output)) ? "" : String(match.output)
-      }
-      .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   static func narrationAudioURL(in content: String) -> String {
@@ -69,22 +57,7 @@ nonisolated enum PostContent {
       return ""
     }
 
-    return String(source.output.1).trimmingCharacters(in: .whitespaces)
-  }
-
-  static func applyNarration(to content: String, audioURL: String) -> String {
-    let url = audioURL.trimmingCharacters(in: .whitespaces)
-    let body = stripHiddenAudioTags(content)
-
-    if url.isEmpty {
-      return body
-    }
-
-    if body.isEmpty {
-      return narrationAudioTag(for: url)
-    }
-
-    return "\(narrationAudioTag(for: url))\n\(body)"
+    return decodeEntities(String(source.output.1)).trimmingCharacters(in: .whitespaces)
   }
 
   static func plainText(_ html: String) -> String {

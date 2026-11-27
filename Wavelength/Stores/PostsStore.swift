@@ -119,6 +119,8 @@ final class PostsStore {
     attachPhase = .uploading
     defer { attachPhase = .idle }
 
+    try await micropub.requireNarrationUpdates()
+
     let upload = try await AudioEditing.narrationUploadAudio(from: fileURL)
     defer {
       if upload != fileURL {
@@ -132,22 +134,7 @@ final class PostsStore {
     }
 
     let audioURL = try await micropub.uploadAudio(upload, filename: "narration.m4a")
-
-    guard let source = try await micropub.source(of: post.url) else {
-      throw APIError(message: "We could not load this post to add narration.")
-    }
-
-    let content = PostContent.applyNarration(to: source.content, audioURL: audioURL)
-    try await micropub.update(Micropub.PostUpdate(
-      url: post.url,
-      title: source.title,
-      content: content,
-      status: source.status,
-      summary: source.summary,
-      categories: source.categories,
-      audioURL: audioURL
-    ))
-
+    let content = try await micropub.updateNarration(postURL: post.url, audioURL: audioURL)
     replaceContent(of: uid, with: content)
   }
 
@@ -160,20 +147,8 @@ final class PostsStore {
     attachPhase = .removing
     defer { attachPhase = .idle }
 
-    guard let source = try await micropub.source(of: post.url) else {
-      throw APIError(message: "We could not load this post to remove narration.")
-    }
-
-    let content = PostContent.applyNarration(to: source.content, audioURL: "")
-    try await micropub.update(Micropub.PostUpdate(
-      url: post.url,
-      title: source.title,
-      content: content,
-      status: source.status,
-      summary: source.summary,
-      categories: source.categories
-    ))
-
+    try await micropub.requireNarrationUpdates()
+    let content = try await micropub.updateNarration(postURL: post.url, audioURL: nil)
     replaceContent(of: uid, with: content)
   }
 

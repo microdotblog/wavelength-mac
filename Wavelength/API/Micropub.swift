@@ -24,7 +24,6 @@ nonisolated struct Micropub: Sendable {
     var status: String
     var summary: String
     var categories: [String]
-    var audioURL: String?
   }
 
   static func audioMimeType(for url: URL) -> String {
@@ -104,22 +103,25 @@ nonisolated struct Micropub: Sendable {
   }
 
   static func updateBody(_ update: PostUpdate, destination: String?) -> JSONObject {
-    var replace: JSONObject = [
+    updateBody(url: update.url, replace: [
       "category": update.categories.compactMap(\.nonEmptyValue),
       "content": [update.content],
       "name": [update.title],
       "post-status": [update.status.nonEmptyValue ?? "published"],
       "summary": [update.summary.trimmed],
-    ]
+    ], destination: destination)
+  }
 
-    if let audioURL = update.audioURL.nonEmpty {
-      replace["audio"] = [audioURL]
-    }
+  static func narrationUpdateBody(postURL: String, audioURL: String?, destination: String?) -> JSONObject {
+    let urls = audioURL.nonEmpty.map { [$0] } ?? []
+    return updateBody(url: postURL, replace: ["mp-narration": urls], destination: destination)
+  }
 
+  private static func updateBody(url: String, replace: JSONObject, destination: String?) -> JSONObject {
     var body: JSONObject = [
       "action": "update",
       "replace": replace,
-      "url": update.url.trimmed,
+      "url": url.trimmed,
     ]
 
     if let destination = destination.nonEmpty {
@@ -250,7 +252,26 @@ nonisolated struct Micropub: Sendable {
       throw APIError(message: "A post URL is required to update this post.")
     }
 
-    let body = Self.updateBody(update, destination: destination)
+    _ = try await sendUpdate(Self.updateBody(update, destination: destination))
+  }
+
+  func requireNarrationUpdates() async throws {
+    let config = try await query("config", includeDestination: false)
+    guard config?["mp-narration"] as? Bool == true else {
+      throw APIError(message: "Micro.blog does not currently support narration updates.")
+    }
+  }
+
+  func updateNarration(postURL: String, audioURL: String?) async throws -> String {
+    let body = Self.narrationUpdateBody(postURL: postURL, audioURL: audioURL, destination: destination)
+    let payload = try await sendUpdate(body)
+    guard let content = payload?["content"] as? String else {
+      throw APIError(message: "Micro.blog did not return the updated post content.")
+    }
+    return content
+  }
+
+  private func sendUpdate(_ body: JSONObject) async throws -> JSONObject? {
     let request = try HTTP.request(Self.endpoint, method: "POST", token: token, json: body)
     let (payload, response) = try await HTTP.send(request)
 
@@ -260,6 +281,8 @@ nonisolated struct Micropub: Sendable {
         status: response.statusCode
       )
     }
+
+    return payload
   }
 
   func delete(postURL: String) async throws {
