@@ -5,6 +5,34 @@
 		<description>Most recent changes with links to updates.</description>
 		<language>en</language>
 		<item>
+			<title>Version 1.0.1</title>
+			<description><![CDATA[
+				<style>
+					ul {
+						margin-left: 0px; padding-left: 20px;
+					}
+					li {
+						padding: 2px;
+					}
+				</style>
+				<p>Changes in this version:</p>
+				<ul>
+					<li>Added a new menu item Epilogue → Upload for uploading an MP3 to your blog without creating a post.</li>
+					<li>Updated new recordings and edited segments to save in Apple Lossless. Publishing will convert to MP3.</li>
+					<li>Updated common delete confirmation alerts to have the Delete button be the default.</li>
+					<li>Fixed an issue that could add duplicate audio embed tags when saving a narration.</li>
+				</ul>
+			]]></description>
+			<pubDate>Thu, 03 Dec 2026 11:00:00 -0500</pubDate>
+			<enclosure url="https://s3.amazonaws.com/micro.blog/mac/Wavelength_1.0.1.zip"
+				sparkle:shortVersionString="1.0.1"
+				sparkle:version="2"
+				sparkle:edSignature="2IpQzWWlmQNxKZ3Mi6LgQVMn0zSJJsSx9ZwRy0hJmwlWcy+hD7Pj/tNARY3FN9tRrG7GLpT8wD6DDeBLiIRqAw=="
+				length="3829383"
+				type="application/octet-stream" />
+			<sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+		</item>
+		<item>
 			<title>Version 1.0</title>
 			<description><![CDATA[
 				<style>
