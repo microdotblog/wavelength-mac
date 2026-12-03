@@ -60,8 +60,9 @@ struct RecordingPanel<Accessory: View>: View {
     }
     .focusedSceneValue(\.recordingActions, isMine ? RecordingActions(togglePause: { recorder.togglePause() }, finish: { finish() }) : nil)
     .focusedSceneValue(\.startRecording, canStart ? StartRecordingAction { Task { await start() } } : nil)
-    .confirmationDialog("Discard this recording?", isPresented: $isConfirmingCancel) {
+    .alert("Discard this recording?", isPresented: $isConfirmingCancel) {
       Button("Discard Recording", role: .destructive, action: cancel)
+        .keyboardShortcut(.defaultAction)
       Button("Keep Recording", role: .cancel) {}
     } message: {
       Text("This removes the current take without saving it.")

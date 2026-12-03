@@ -71,17 +71,21 @@ struct SegmentEditorView: View {
       }
     }
     .dropDestination(for: URL.self, action: dropAudio)
-    .confirmationDialog("Delete segment?", isPresented: isConfirmingDelete, presenting: pendingDelete) { clip in
+    .alert("Delete segment?", isPresented: isConfirmingDelete, presenting: pendingDelete) { clip in
       Button("Delete Segment", role: .destructive) {
         run { try await editor.deleteSegment(clip) }
       }
+      .keyboardShortcut(.defaultAction)
+      Button("Cancel", role: .cancel) {}
     } message: { _ in
       Text("This removes the segment from this recording.")
     }
-    .confirmationDialog("Delete selection?", isPresented: isConfirmingRangeDelete, presenting: pendingRangeDelete) { range in
+    .alert("Delete selection?", isPresented: isConfirmingRangeDelete, presenting: pendingRangeDelete) { range in
       Button("Delete Selection", role: .destructive) {
         carve(.delete, range: range)
       }
+      .keyboardShortcut(.defaultAction)
+      Button("Cancel", role: .cancel) {}
     } message: { range in
       Text("This removes \(Formatting.preciseDuration(range.upperBound - range.lowerBound)) of audio from this recording.")
     }

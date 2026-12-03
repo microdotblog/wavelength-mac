@@ -144,6 +144,7 @@ nonisolated enum AudioEditing {
       }
     }
 
+    try Task.checkCancellation()
     try await transcode(composition, to: output)
   }
 

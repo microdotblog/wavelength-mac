@@ -114,10 +114,13 @@ struct EpisodeEditorView: View {
   }
 
   private func actions(for episode: Episode) -> EpisodeActions {
-    EpisodeActions(
+    let canUpload = !episode.clips.isEmpty && !library.isWorking(episode.id) && !isExporting
+
+    return EpisodeActions(
       isPlaying: player.isPlaying || nowPlaying.isPlaying,
       togglePlayback: recorder.isActive ? nil : { togglePlayback() },
       publish: episode.isPublished ? nil : { model.sheet = .publish(episodeID: episode.id) },
+      upload: canUpload ? { model.sheet = .upload(episodeID: episode.id) } : nil,
       rename: startRename,
       duplicate: { model.duplicate(episode: episode.id) },
       export: export,
@@ -192,6 +195,7 @@ struct EpisodeActions {
   let isPlaying: Bool
   let togglePlayback: (() -> Void)?
   let publish: (() -> Void)?
+  let upload: (() -> Void)?
   let rename: () -> Void
   let duplicate: () -> Void
   let export: () -> Void
@@ -213,24 +217,27 @@ private struct EpisodeDeleteDialog: ViewModifier {
   @Binding var isPresented: Bool
   @Environment(AppModel.self) private var model
 
+  @ViewBuilder
   func body(content: Content) -> some View {
-    content.confirmationDialog("Delete “\(episode.title)”?", isPresented: $isPresented) {
-      if episode.isPublished {
+    if episode.isPublished {
+      content.confirmationDialog("Delete “\(episode.title)”?", isPresented: $isPresented) {
         Button("Remove from This Mac", role: .destructive) {
           Task { await model.delete(episode: episode.id, deletingPost: false) }
         }
         Button("Delete Everywhere", role: .destructive) {
           Task { await model.delete(episode: episode.id, deletingPost: true) }
         }
-      } else {
+      } message: {
+        Text("You can remove it from this Mac and keep its Micro.blog post, or delete it everywhere.")
+      }
+    } else {
+      content.alert("Delete “\(episode.title)”?", isPresented: $isPresented) {
         Button("Delete", role: .destructive) {
           Task { await model.delete(episode: episode.id, deletingPost: false) }
         }
-      }
-    } message: {
-      if episode.isPublished {
-        Text("You can remove it from this Mac and keep its Micro.blog post, or delete it everywhere.")
-      } else {
+        .keyboardShortcut(.defaultAction)
+        Button("Cancel", role: .cancel) {}
+      } message: {
         Text("It will be permanently removed from this Mac.")
       }
     }

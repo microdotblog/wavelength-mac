@@ -43,6 +43,7 @@ enum SidebarItem: String, Hashable, CaseIterable, Identifiable {
 enum Sheet: Identifiable {
   case recording(title: String?, autoStart: Bool, onFinish: (RecordedTake) async throws -> Void)
   case publish(episodeID: String)
+  case upload(episodeID: String)
   case editPost(postUID: String)
   case editNarration(postUID: String, source: URL)
 
@@ -50,6 +51,7 @@ enum Sheet: Identifiable {
     switch self {
     case .recording: "recording"
     case .publish(let id): "publish-\(id)"
+    case .upload(let id): "upload-\(id)"
     case .editPost(let uid): "edit-\(uid)"
     case .editNarration(let uid, _): "narration-\(uid)"
     }

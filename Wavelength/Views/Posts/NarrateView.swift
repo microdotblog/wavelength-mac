@@ -47,8 +47,10 @@ struct NarrateView: View {
           model.pendingNarrationTakes[postUID] = take
         }
       }
-      .confirmationDialog("Discard this take?", isPresented: $isConfirmingDiscard) {
+      .alert("Discard this take?", isPresented: $isConfirmingDiscard) {
         Button("Discard Take", role: .destructive) { replaceTake(with: nil) }
+          .keyboardShortcut(.defaultAction)
+        Button("Cancel", role: .cancel) {}
       } message: {
         Text("The recording hasn’t been saved to your post yet.")
       }

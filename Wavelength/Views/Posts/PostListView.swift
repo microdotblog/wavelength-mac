@@ -37,7 +37,7 @@ struct PostListView: View {
           await posts.refresh()
         }
       }
-      .confirmationDialog(
+      .alert(
         "Delete this post?",
         isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
         presenting: pendingDelete
@@ -45,6 +45,8 @@ struct PostListView: View {
         Button("Delete Post", role: .destructive) {
           Task { await model.delete(post: post.uid) }
         }
+        .keyboardShortcut(.defaultAction)
+        Button("Cancel", role: .cancel) {}
       } message: { _ in
         Text("This deletes the post from Micro.blog.")
       }

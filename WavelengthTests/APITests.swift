@@ -106,10 +106,11 @@ struct MicropubTests {
     }
     try Data("MP3DATA".utf8).write(to: source)
 
-    try Micropub.writeMultipartBody(to: body, boundary: "B", destination: "https://me.blog/", fileURL: source, filename: "ep\"1.mp3")
+    let bodyLength = try Micropub.writeMultipartBody(to: body, boundary: "B", destination: "https://me.blog/", fileURL: source, filename: "ep\"1.mp3")
     let text = try String(contentsOf: body, encoding: .utf8)
 
     #expect(text == "--B\r\nContent-Disposition: form-data; name=\"mp-destination\"\r\n\r\nhttps://me.blog/\r\n--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"ep1.mp3\"\r\nContent-Type: audio/mpeg\r\n\r\nMP3DATA\r\n--B--\r\n")
+    #expect(bodyLength == UInt64(text.utf8.count))
   }
 
   @Test func nullErrorsAreNotFailures() {

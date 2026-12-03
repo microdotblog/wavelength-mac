@@ -196,11 +196,26 @@ final class Library {
     return episode.exportedURL
   }
 
-  func publishableAudio(_ id: String) async throws -> URL {
+  func uploadEpisodeAudio(
+    _ id: String,
+    title: String,
+    using micropub: Micropub,
+    onUploadStart: () -> Void,
+    progress: @escaping @Sendable (Double) -> Void
+  ) async throws -> String {
     let merged = try await mergedAudio(id)
-    let mp3 = merged.deletingPathExtension().appendingPathExtension("mp3")
+    let mp3 = FileManager.default.temporaryDirectory.appending(path: "episode-\(UUID().uuidString).mp3")
+    defer { try? FileManager.default.removeItem(at: mp3) }
     try await MP3Encoder.encode(merged, to: mp3)
-    return mp3
+
+    let size = SegmentFolder.fileSize(mp3)
+    if Formatting.isOverUploadLimit(size) {
+      throw APIError(message: Formatting.uploadLimitMessage(size))
+    }
+
+    try Task.checkCancellation()
+    onUploadStart()
+    return try await micropub.uploadAudio(mp3, filename: Formatting.audioUploadFilename(for: title), progress: progress)
   }
 
   static func normalizeImport(_ url: URL) async throws -> ProcessedAudio {

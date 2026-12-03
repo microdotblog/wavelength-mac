@@ -164,26 +164,13 @@ final class Composer {
     }
 
     errorMessage = nil
-    var exported: URL?
-    defer {
-      if let exported {
-        try? FileManager.default.removeItem(at: exported)
-      }
-    }
 
     do {
       let micropub = try session.requireMicropub()
       phase = .exporting
-      let audio = try await library.publishableAudio(episodeID)
-      exported = audio
-      let size = SegmentFolder.fileSize(audio)
-
-      if Formatting.isOverUploadLimit(size) {
-        throw APIError(message: Formatting.uploadLimitMessage(size))
-      }
-
-      phase = .uploading(0)
-      let audioURL = try await micropub.uploadAudio(audio, filename: Formatting.audioUploadFilename(for: title)) { [weak self] fraction in
+      let audioURL = try await library.uploadEpisodeAudio(episodeID, title: title, using: micropub) {
+        phase = .uploading(0)
+      } progress: { [weak self] fraction in
         Task { @MainActor in
           if case .uploading = self?.phase {
             self?.phase = .uploading(fraction)

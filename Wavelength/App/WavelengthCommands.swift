@@ -60,6 +60,9 @@ struct WavelengthCommands: Commands {
         .keyboardShortcut("p", modifiers: [.command, .shift])
         .disabled(episode?.publish == nil)
 
+      Button("Upload") { episode?.upload?() }
+        .disabled(episode?.upload == nil || !model.session.isSignedIn || model.sheet != nil || model.recorder.isActive)
+
       Button("Rename") { episode?.rename() }
         .disabled(episode == nil)
 

@@ -188,7 +188,7 @@ nonisolated struct Micropub: Sendable {
     let bodyURL = FileManager.default.temporaryDirectory.appending(path: "upload-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: bodyURL) }
 
-    try Self.writeMultipartBody(
+    let bodyLength = try Self.writeMultipartBody(
       to: bodyURL,
       boundary: boundary,
       destination: destination,
@@ -199,7 +199,8 @@ nonisolated struct Micropub: Sendable {
     var request = try HTTP.request(Self.mediaEndpoint, method: "POST", token: token)
     request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
 
-    let delegate = UploadProgressDelegate(progress: progress)
+    try Task.checkCancellation()
+    let delegate = UploadProgressDelegate(bodyLength: bodyLength, progress: progress)
     let (data, response) = try await HTTP.session.upload(for: request, fromFile: bodyURL, delegate: delegate)
 
     guard let http = response as? HTTPURLResponse else {
@@ -335,7 +336,9 @@ nonisolated struct Micropub: Sendable {
     return payload
   }
 
-  static func writeMultipartBody(to bodyURL: URL, boundary: String, destination: String?, fileURL: URL, filename: String) throws {
+  @discardableResult
+  static func writeMultipartBody(to bodyURL: URL, boundary: String, destination: String?, fileURL: URL, filename: String) throws -> UInt64 {
+    try Task.checkCancellation()
     FileManager.default.createFile(atPath: bodyURL.path, contents: nil)
     let handle = try FileHandle(forWritingTo: bodyURL)
     defer { try? handle.close() }
@@ -355,17 +358,21 @@ nonisolated struct Micropub: Sendable {
     defer { try? source.close() }
 
     while let chunk = try source.read(upToCount: 1 << 20), !chunk.isEmpty {
+      try Task.checkCancellation()
       try handle.write(contentsOf: chunk)
     }
 
     try handle.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+    return try handle.offset()
   }
 }
 
 private nonisolated final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+  let bodyLength: UInt64
   let progress: (@Sendable (Double) -> Void)?
 
-  init(progress: (@Sendable (Double) -> Void)?) {
+  init(bodyLength: UInt64, progress: (@Sendable (Double) -> Void)?) {
+    self.bodyLength = bodyLength
     self.progress = progress
   }
 
@@ -376,7 +383,8 @@ private nonisolated final class UploadProgressDelegate: NSObject, URLSessionTask
     totalBytesSent: Int64,
     totalBytesExpectedToSend: Int64
   ) {
-    guard totalBytesExpectedToSend > 0 else { return }
-    progress?(Double(totalBytesSent) / Double(totalBytesExpectedToSend))
+    let total = totalBytesExpectedToSend > 0 ? Double(totalBytesExpectedToSend) : Double(bodyLength)
+    guard total > 0 else { return }
+    progress?(min(Double(totalBytesSent) / total, 1))
   }
 }

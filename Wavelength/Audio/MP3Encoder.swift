@@ -5,16 +5,16 @@ nonisolated enum MP3Encoder {
   static let bitRateKbps: Int32 = 128
   static let sampleRate: Int32 = 44_100
 
-  static func encode(_ input: URL, to output: URL) async throws {
+  @concurrent static func encode(_ input: URL, to output: URL) async throws {
+    try Task.checkCancellation()
     let asset = AVURLAsset(url: input)
 
     guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
       throw AudioError(message: "The episode does not contain an audio track.")
     }
 
-    try await Task.detached(priority: .userInitiated) {
-      try encode(asset: asset, track: track, to: output)
-    }.value
+    try Task.checkCancellation()
+    try encode(asset: asset, track: track, to: output)
   }
 
   private static func encode(asset: AVURLAsset, track: AVAssetTrack, to output: URL) throws {
@@ -41,18 +41,20 @@ nonisolated enum MP3Encoder {
       throw AudioError(message: "The episode audio could not be opened.")
     }
 
+    defer {
+      if reader.status == .reading { reader.cancelReading() }
+    }
+
     try? FileManager.default.removeItem(at: output)
 
     guard FileManager.default.createFile(atPath: output.path, contents: nil),
           let file = fopen(output.path, "wb+") else {
-      reader.cancelReading()
       throw AudioError(message: "The MP3 output file could not be created.")
     }
 
     defer { fclose(file) }
 
     guard let encoder = lame_init() else {
-      reader.cancelReading()
       throw AudioError(message: "The MP3 encoder could not be initialized.")
     }
 
@@ -67,11 +69,11 @@ nonisolated enum MP3Encoder {
     lame_set_quality(encoder, 2)
 
     guard lame_init_params(encoder) >= 0 else {
-      reader.cancelReading()
       throw AudioError(message: "The MP3 encoder could not be initialized.")
     }
 
     while let sampleBuffer = trackOutput.copyNextSampleBuffer() {
+      try Task.checkCancellation()
       try encode(sampleBuffer, with: encoder, to: file)
     }
 

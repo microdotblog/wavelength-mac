@@ -62,6 +62,8 @@ private struct MainView: View {
         RecordingCardView(title: title, autoStart: autoStart, onFinish: onFinish)
       case .publish(let episodeID):
         ComposeSheet(mode: .publish(episodeID: episodeID))
+      case .upload(let episodeID):
+        EpisodeUploadSheet(episodeID: episodeID)
       case .editPost(let postUID):
         ComposeSheet(mode: .edit(postUID: postUID))
       case .editNarration(let postUID, let source):

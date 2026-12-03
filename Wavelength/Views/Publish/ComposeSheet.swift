@@ -218,6 +218,87 @@ struct ComposeSheet: View {
   }
 }
 
+struct EpisodeUploadSheet: View {
+  let episodeID: String
+
+  @Environment(Library.self) private var library
+  @Environment(Session.self) private var session
+  @Environment(Toasts.self) private var toasts
+  @Environment(\.dismiss) private var dismiss
+  @State private var progress: Double?
+  @State private var uploadTask: Task<Void, Never>?
+  @State private var isCancelling = false
+
+  var body: some View {
+    let status: LocalizedStringKey = isCancelling ? "Cancelling…" : (progress == nil ? "Preparing audio…" : "Uploading audio…")
+    let label = Text(status).padding(.bottom, 4)
+
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Upload to \(session.destinationName)")
+        .font(.headline)
+      Group {
+        if !isCancelling, let progress {
+          ProgressView(value: progress) { label }
+        } else {
+          ProgressView { label }
+        }
+      }
+      .progressViewStyle(.linear)
+      .foregroundStyle(.secondary)
+
+      HStack {
+        Spacer()
+        Button("Cancel", role: .cancel) {
+          isCancelling = true
+          uploadTask?.cancel()
+        }
+        .keyboardShortcut(.cancelAction)
+        .disabled(isCancelling)
+      }
+    }
+    .padding(24)
+    .frame(width: 380)
+    .interactiveDismissDisabled()
+    .onAppear {
+      guard uploadTask == nil else { return }
+      uploadTask = Task { await upload() }
+    }
+    .onDisappear {
+      uploadTask?.cancel()
+      uploadTask = nil
+    }
+  }
+
+  private func upload() async {
+    defer {
+      if uploadTask != nil { dismiss() }
+    }
+
+    let destination = session.destinationName
+    do {
+      guard let episode = library.episode(episodeID) else {
+        throw APIError(message: "This episode is no longer available.")
+      }
+
+      let micropub = try session.requireMicropub("upload audio")
+      _ = try await library.uploadEpisodeAudio(episodeID, title: episode.title, using: micropub) {
+        progress = 0
+      } progress: { fraction in
+        Task { @MainActor in
+          if !isCancelling, let current = progress {
+            progress = max(current, fraction)
+          }
+        }
+      }
+      guard !Task.isCancelled else { return }
+      toasts.show("Audio uploaded to \(destination).")
+    } catch {
+      guard !Task.isCancelled else { return }
+      toasts.show(error.localizedDescription)
+    }
+  }
+}
+
 // The Markdown editor is retained separately; the composer currently uses native plain-text editing.
 private struct PlainTextEditor: NSViewRepresentable {
   static let fontSize: CGFloat = 18
