@@ -50,6 +50,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     Task { await model.start() }
   }
 
+  func applicationDidBecomeActive(_ notification: Notification) {
+    model.session.reportStatsIfNeeded()
+  }
+
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
     guard model.session.isHydrated, !model.session.isSignedIn else { return true }
 

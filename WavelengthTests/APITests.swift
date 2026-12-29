@@ -4,6 +4,72 @@ import MediaPlayer
 import Testing
 @testable import Wavelength
 
+@MainActor
+struct AccountStatsTests {
+  @Test func reportsOnlyTheExpectedMacStats() throws {
+    let suite = "StatsTests-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    var sent: URLRequest?
+    AccountStats.reportIfNeeded(token: "test-token", defaults: defaults) { sent = $0 }
+    let request = try #require(sent)
+    #expect(request.url?.absoluteString == "https://micro.blog/account/stats")
+    #expect(request.httpMethod == "POST")
+    #expect(request.timeoutInterval == 5)
+    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-token")
+    #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+    #expect(request.value(forHTTPHeaderField: "Accept") == "application/json")
+
+    let body = try #require(request.httpBody)
+    let stats = try #require(HTTP.parse(body))
+    #expect(Set(stats.keys) == [
+      "app_name", "platform", "app_version", "app_build", "os_version",
+      "macos_version", "cpu_architecture", "memory_bytes", "install_id",
+    ])
+    #expect(stats.string("app_name") == "Wavelength")
+    #expect(stats.string("platform") == "macos")
+    #expect(stats.string("app_version") == Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+    #expect(stats.string("app_build") == Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
+    let os = ProcessInfo.processInfo.operatingSystemVersion
+    let parts = [os.majorVersion, os.minorVersion] + (os.patchVersion == 0 ? [] : [os.patchVersion])
+    #expect(stats.string("os_version") == parts.map(String.init).joined(separator: "."))
+    #expect(stats.string("macos_version") == stats.string("os_version"))
+    #expect(["arm64", "x86_64"].contains(stats.string("cpu_architecture")))
+    #expect(stats["memory_bytes"] as? UInt64 == ProcessInfo.processInfo.physicalMemory)
+    #expect(UUID(uuidString: stats.string("install_id")) != nil)
+    #expect(stats.string("install_id") == defaults.string(forKey: "StatsInstallID"))
+  }
+
+  @Test func skipsSignedOutSessionsAndLimitsAttemptsAcrossLaunches() throws {
+    let suite = "StatsTests-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    var reports: [URLRequest] = []
+    for token in [nil, "", "  "] {
+      AccountStats.reportIfNeeded(token: token, defaults: defaults, now: now) { reports.append($0) }
+    }
+    #expect(reports.isEmpty)
+    #expect(defaults.object(forKey: "StatsInstallID") == nil)
+    #expect(defaults.object(forKey: "StatsLastSubmissionDate") == nil)
+
+    AccountStats.reportIfNeeded(token: "first", defaults: defaults, now: now) { reports.append($0) }
+    #expect(reports.count == 1)
+    #expect(defaults.object(forKey: "StatsLastSubmissionDate") as? Date == now)
+
+    let relaunched = try #require(UserDefaults(suiteName: suite))
+    AccountStats.reportIfNeeded(token: "next", defaults: relaunched, now: now.addingTimeInterval(3599)) { reports.append($0) }
+    #expect(reports.count == 1)
+    AccountStats.reportIfNeeded(token: "next", defaults: relaunched, now: now.addingTimeInterval(3600)) { reports.append($0) }
+    try #require(reports.count == 2)
+    #expect(reports[1].value(forHTTPHeaderField: "Authorization") == "Bearer next")
+    let ids = reports.compactMap { $0.httpBody.flatMap(HTTP.parse)?.string("install_id") }
+    #expect(ids.count == 2)
+    #expect(ids.first == ids.last)
+  }
+}
+
 struct MicropubTests {
   @Test func newPostFormMatchesTheMicropubContract() {
     let form = Micropub.newPostForm(

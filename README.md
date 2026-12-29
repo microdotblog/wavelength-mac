@@ -27,6 +27,10 @@ Run `xcodegen generate` again after adding or removing files.
 
 The app is signed with the Micro.blog developer team (`3F9MDJ6K4E`), so you need to be a member of that team in Xcode to build it.
 
+## App statistics
+
+While you’re signed in, Wavelength sends an authenticated report to Micro.blog’s `/account/stats` endpoint after sign-in, when restoring a session, or when the app becomes active. It attempts one report per hour at most. The report includes the app name, version and build, platform, macOS version, CPU architecture, installed RAM, and a random installation ID stored in UserDefaults.
+
 ## Sparkle updates
 
 Wavelength uses Sparkle for direct downloads. The **Check for Updates…** command is available in builds that include an HTTPS appcast URL and a Sparkle public key. Checks and installs are manual for now.

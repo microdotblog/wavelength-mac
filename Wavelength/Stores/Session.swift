@@ -22,6 +22,16 @@ final class Session {
   var isSignedIn: Bool { token.nonEmpty != nil }
   var isBusy: Bool { phase != .idle }
 
+  func reportStatsIfNeeded() {
+    guard !isBusy, NSClassFromString("XCTestCase") == nil else { return }
+    AccountStats.reportIfNeeded(token: token)
+  }
+
+  private func finishVerification() {
+    phase = .idle
+    reportStatsIfNeeded()
+  }
+
   var destinationUID: String? {
     selectedDestination?.uid ?? profile?.defaultSite
   }
@@ -62,7 +72,7 @@ final class Session {
     guard let token else { return }
 
     phase = .verifying
-    defer { phase = .idle }
+    defer { finishVerification() }
 
     do {
       let verification = try await MicroBlogAuth.verify(token: token)
@@ -80,7 +90,7 @@ final class Session {
 
     errorMessage = nil
     phase = .connecting
-    defer { phase = .idle }
+    defer { finishVerification() }
 
     let state = MicroBlogAuth.makeState()
     let callback: URL
@@ -140,7 +150,7 @@ final class Session {
     }
 
     phase = .verifying
-    defer { phase = .idle }
+    defer { finishVerification() }
 
     do {
       let verification = try await MicroBlogAuth.verify(token: candidate)

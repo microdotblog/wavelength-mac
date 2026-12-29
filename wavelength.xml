@@ -5,6 +5,33 @@
 		<description>Most recent changes with links to updates.</description>
 		<language>en</language>
 		<item>
+			<title>Version 1.1</title>
+			<description><![CDATA[
+				<style>
+					ul {
+						margin-left: 0px; padding-left: 20px;
+					}
+					li {
+						padding: 2px;
+					}
+				</style>
+				<p>Changes in this version:</p>
+				<ul>
+					<li>Added support for FLAME, a new MP3 encoder from Marco Arment that produces smaller files.</li>
+					<li>Added a progress window when exporting audio.</li>
+					<li>Updated audio file export to support both MP3 and M4A, with MP3 as the default.</li>
+				</ul>
+			]]></description>
+			<pubDate>Tue, 29 Dec 2026 10:45:00 -0500</pubDate>
+			<enclosure url="https://s3.amazonaws.com/micro.blog/mac/Wavelength_1.1.zip"
+				sparkle:shortVersionString="1.1"
+				sparkle:version="3"
+				sparkle:edSignature="SofAmux5Zdmv/0ioYDibtNgMXRCXwvu6C/EagXCViWHbxuPqtWRMqhu+XKtu4GWwgQBw5vF6zxy3j3EeIGW2DA=="
+				length="4247841"
+				type="application/octet-stream" />
+			<sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+		</item>
+		<item>
 			<title>Version 1.0.1</title>
 			<description><![CDATA[
 				<style>
