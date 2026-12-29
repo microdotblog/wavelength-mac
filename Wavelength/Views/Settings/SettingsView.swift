@@ -65,7 +65,7 @@ private struct RecordingSettings: View {
   }
 
   private var encoderInfo: AttributedString {
-    var text = AttributedString(localized: "[LAME](https://lame.sourceforge.io/) is a long-standing open source MP3 encoder. [FLAME](https://github.com/marcoarment/flame) is a new encoder that achieves the same quality at smaller file sizes.")
+    var text = AttributedString(localized: "[LAME](https://lame.sourceforge.io/) is a well-established open source MP3 encoder. [FLAME](https://github.com/marcoarment/flame) is a new encoder that achieves the same quality at smaller file sizes.")
     for run in text.runs where run.link != nil {
       text[run.range].underlineStyle = .single
     }
