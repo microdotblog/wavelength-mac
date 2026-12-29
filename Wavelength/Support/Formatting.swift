@@ -75,7 +75,7 @@ nonisolated enum Formatting {
     return formatter.string(from: date)
   }
 
-  static func exportFilename(for title: String, extension ext: String = "m4a") -> String {
+  static func exportFilename(for title: String, extension ext: String = "mp3") -> String {
     let illegal = CharacterSet(charactersIn: "/\\:*?\"<>|\0")
     var stem = collapseWhitespace(String(title.unicodeScalars.filter { !illegal.contains($0) }))
     stem = stem.trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespaces))

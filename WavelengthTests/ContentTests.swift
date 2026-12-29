@@ -1,7 +1,20 @@
 import AppKit
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 @testable import Wavelength
+
+struct AudioExportPanelTests {
+  @MainActor @Test func offersMP3AndM4AWithMP3Selected() {
+    let panel = AudioExporter.makePanel(title: "Interview")
+    #expect(panel.showsContentTypes)
+    #expect(panel.allowedContentTypes == [.mp3, .mpeg4Audio])
+    #expect(panel.currentContentType == .mp3)
+    #expect(panel.nameFieldStringValue == "Interview.mp3")
+    #expect(panel.delegate?.panel?(panel, displayNameFor: .mp3) == "MP3")
+    #expect(panel.delegate?.panel?(panel, displayNameFor: .mpeg4Audio) == "M4A")
+  }
+}
 
 struct AudioNavigationTests {
   private let boundaries = [0.0, 2.0, 5.0]
@@ -318,7 +331,8 @@ struct FormattingTests {
   }
 
   @Test func sanitizesExportFilenames() {
-    #expect(Formatting.exportFilename(for: "a/b: c?") == "ab c.m4a")
-    #expect(Formatting.exportFilename(for: "...") == "Episode.m4a")
+    #expect(Formatting.exportFilename(for: "a/b: c?") == "ab c.mp3")
+    #expect(Formatting.exportFilename(for: "...") == "Episode.mp3")
+    #expect(Formatting.exportFilename(for: "Interview", extension: "m4a") == "Interview.m4a")
   }
 }

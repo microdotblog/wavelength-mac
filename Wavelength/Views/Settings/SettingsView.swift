@@ -58,6 +58,11 @@ private struct RecordingSettings: View {
       + devices.map { (name: $0.name, value: $0.uid) }
   }
 
+  private var exampleFileSize: String {
+    let bytesPerSecond = Int64(mp3Preset.bitRateKbps) * 1_000 / 8
+    return Formatting.fileSize(bytesPerSecond * 30 * 60)
+  }
+
   var body: some View {
     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
       GridRow {
@@ -88,6 +93,12 @@ private struct RecordingSettings: View {
           options: MP3Encoder.Preset.allCases.map { (name: $0.title, value: $0) }
         )
         .frame(width: 316)
+      }
+
+      GridRow {
+        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+        Text("30-minute podcast: \(exampleFileSize)")
+          .foregroundStyle(.secondary)
       }
     }
     .onAppear {

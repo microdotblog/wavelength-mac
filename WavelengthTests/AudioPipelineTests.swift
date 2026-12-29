@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 @testable import Wavelength
 
 final class AudioPipelineTests {
@@ -127,12 +128,12 @@ final class AudioPipelineTests {
   }
 
   @Test(arguments: MP3Encoder.Preset.allCases)
-  func encodesMonoMP3(preset: MP3Encoder.Preset) async throws {
+  func exportsMonoMP3(preset: MP3Encoder.Preset) async throws {
     let processed = try await AudioEditing.normalize(makeTone(seconds: 2))
     let output = AppDirectories.scratchFile("episode", extension: "mp3")
     created.append(contentsOf: [processed.url, output])
 
-    try await MP3Encoder.encode(processed.url, to: output, preset: preset)
+    try await AudioExporter.write(processed.url, to: output, type: .mp3, preset: preset)
 
     let basic = try await audioFormat(of: output)
 
@@ -149,6 +150,29 @@ final class AudioPipelineTests {
     let decoded = try samples(of: output)
     let lastTenth = decoded.dropFirst(44_100 * 19 / 10 * MemoryLayout<Int16>.size)
     #expect(lastTenth.contains { $0 != 0 })
+  }
+
+  @Test func exportingM4AReplacesDestinationWithUnchangedAudio() async throws {
+    let processed = try await AudioEditing.normalize(makeTone(seconds: 1))
+    let output = AppDirectories.scratchFile("episode")
+    created.append(contentsOf: [processed.url, output])
+    try Data("previous export".utf8).write(to: output)
+
+    try await AudioExporter.write(processed.url, to: output, type: .mpeg4Audio, preset: .flame)
+
+    #expect(try Data(contentsOf: output) == Data(contentsOf: processed.url))
+  }
+
+  @Test func failedMP3ExportPreservesExistingFile() async throws {
+    let output = AppDirectories.scratchFile("episode", extension: "mp3")
+    created.append(output)
+    let previous = Data("previous export".utf8)
+    try previous.write(to: output)
+
+    await #expect(throws: (any Error).self) {
+      try await AudioExporter.write(AppDirectories.scratchFile("missing"), to: output, type: .mp3, preset: .lame)
+    }
+    #expect(try Data(contentsOf: output) == previous)
   }
 }
 

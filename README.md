@@ -4,7 +4,7 @@
 
 It shares the Micro.blog API and the `episode.json` and `segment-N.m4a` episode layout with the Expo app in `../wavelength-react`. New Mac segments use 44.1 kHz, 16-bit Apple Lossless. Published narrations use AAC in an M4A file.
 
-**Episode → Post** and **Episode → Upload** encode podcasts as 44.1 kHz mono MP3. In **Settings → MP3 encoder**, choose **LAME (128 kbps)**, the default, or **FLAME (96 kbps)** for smaller uploads. This setting leaves local recordings and M4A exports unchanged.
+**File → Export Audio** defaults to MP3. Choose M4A in the save dialog to copy the merged audio without MP3 encoding. MP3 exports, **Episode → Post**, and **Episode → Upload** all use the 44.1 kHz mono preset selected in **Settings → MP3 encoder**. Choose **LAME (128 kbps)**, the default, or **FLAME (96 kbps)** for smaller files.
 
 ![Early screenshot on Mac.](https://raw.githubusercontent.com/microdotblog/wavelength-mac/refs/heads/main/screenshot.png)
 

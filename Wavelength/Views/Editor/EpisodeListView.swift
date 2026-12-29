@@ -90,7 +90,7 @@ struct EpisodeListView: View {
     Task {
       do {
         let merged = try await library.mergedAudio(episode.id)
-        await AudioExporter.save(merged, suggestedName: Formatting.exportFilename(for: episode.title))
+        try await AudioExporter.save(merged, title: episode.title)
       } catch {
         toasts.show(error.localizedDescription)
       }

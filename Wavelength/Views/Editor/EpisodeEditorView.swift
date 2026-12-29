@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct EpisodeEditorView: View {
   let episodeID: String
@@ -151,7 +152,7 @@ struct EpisodeEditorView: View {
 
       do {
         let merged = try await library.mergedAudio(episode.id)
-        await AudioExporter.save(merged, suggestedName: Formatting.exportFilename(for: episode.title))
+        try await AudioExporter.save(merged, title: episode.title)
       } catch {
         toasts.show(error.localizedDescription)
       }
@@ -245,15 +246,56 @@ private struct EpisodeDeleteDialog: ViewModifier {
 }
 
 enum AudioExporter {
-  static func save(_ source: URL, suggestedName: String) async {
+  private final class FormatLabels: NSObject, NSOpenSavePanelDelegate {
+    func panel(_ sender: Any, displayNameFor type: UTType) -> String? {
+      switch type {
+      case .mp3: "MP3"
+      case .mpeg4Audio: "M4A"
+      default: nil
+      }
+    }
+  }
+
+  private static let labels = FormatLabels()
+
+  static func makePanel(title: String) -> NSSavePanel {
     let panel = NSSavePanel()
-    panel.allowedContentTypes = [.mpeg4Audio]
-    panel.nameFieldStringValue = suggestedName
+    panel.delegate = labels
+    panel.allowedContentTypes = [.mp3, .mpeg4Audio]
+    panel.currentContentType = .mp3
+    panel.showsContentTypes = true
+    panel.nameFieldStringValue = Formatting.exportFilename(for: title)
     panel.canCreateDirectories = true
+    return panel
+  }
 
-    guard await panel.begin() == .OK, let destination = panel.url else { return }
+  static func save(_ source: URL, title: String) async throws {
+    let panel = makePanel(title: title)
+    guard await panel.begin() == .OK, let destination = panel.url,
+          let type = panel.currentContentType else { return }
 
-    try? FileManager.default.removeItem(at: destination)
-    try? FileManager.default.copyItem(at: source, to: destination)
+    try await write(source, to: destination, type: type, preset: .preferred())
+  }
+
+  @concurrent static func write(_ source: URL, to destination: URL, type: UTType, preset: MP3Encoder.Preset) async throws {
+    let files = FileManager.default
+    // Stage on the destination volume so a failed export leaves any existing file intact.
+    let directory = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                  appropriateFor: destination, create: true)
+    defer { try? files.removeItem(at: directory) }
+    let temporary = directory.appending(path: destination.lastPathComponent)
+
+    if type == .mp3 {
+      try await MP3Encoder.encode(source, to: temporary, preset: preset)
+    } else {
+      try files.copyItem(at: source, to: temporary)
+    }
+
+    try Task.checkCancellation()
+    if files.fileExists(atPath: destination.path) {
+      _ = try files.replaceItemAt(destination, withItemAt: temporary)
+    } else {
+      try files.moveItem(at: temporary, to: destination)
+    }
   }
 }
