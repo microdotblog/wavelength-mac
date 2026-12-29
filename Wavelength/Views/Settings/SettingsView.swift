@@ -44,6 +44,7 @@ private struct RecordingSettings: View {
   @AppStorage("teleprompterFontSize") private var fontSize = 20
   @AppStorage(MP3Encoder.Preset.defaultsKey) private var mp3Preset = MP3Encoder.Preset.lame
   @State private var devices: [InputDevice] = []
+  @State private var showingEncoderInfo = false
 
   private let textSizes: [(name: String, points: Int)] = [
     ("Tiny", 14),
@@ -97,8 +98,26 @@ private struct RecordingSettings: View {
 
       GridRow {
         Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-        Text("30-minute podcast: \(exampleFileSize)")
+        HStack {
+          Text("30-minute podcast: \(exampleFileSize)")
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button("About MP3 encoders", systemImage: "info.circle.fill") {
+            showingEncoderInfo.toggle()
+          }
+          .labelStyle(.iconOnly)
+          .buttonStyle(.plain)
+          .font(.system(size: 15))
           .foregroundStyle(.secondary)
+          .help("About MP3 encoders")
+          .popover(isPresented: $showingEncoderInfo) {
+            Text("LAME is a long-standing open source MP3 encoder. [FLAME](https://github.com/marcoarment/flame) is a new encoder that achieves the same quality at smaller file sizes.")
+              .fixedSize(horizontal: false, vertical: true)
+              .frame(width: 260, alignment: .leading)
+              .padding(16)
+          }
+        }
+        .gridCellUnsizedAxes(.horizontal)
       }
     }
     .onAppear {
