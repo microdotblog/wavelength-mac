@@ -180,7 +180,7 @@ final class Library {
     apply(try storage.clearPublishLink(id))
   }
 
-  func mergedAudio(_ id: String) async throws -> URL {
+  func mergedAudio(_ id: String, mergeProgress: () -> Progress? = { nil }) async throws -> URL {
     guard let episode = episode(id), !episode.clips.isEmpty else {
       throw AudioError(message: "This episode has no audio to export.")
     }
@@ -191,7 +191,7 @@ final class Library {
       return episode.exportedURL
     }
 
-    try await AudioEditing.merge(episode.clips.map(episode.url(for:)), to: episode.exportedURL)
+    try await AudioEditing.merge(episode.clips.map(episode.url(for:)), to: episode.exportedURL, progress: mergeProgress())
     mergedFingerprints[id] = fingerprint
     return episode.exportedURL
   }

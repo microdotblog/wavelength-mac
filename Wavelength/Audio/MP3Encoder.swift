@@ -4,7 +4,8 @@ import LAME
 nonisolated enum MP3Encoder {
   enum Preset: String, CaseIterable, Sendable {
     case lame = "LAME"
-    case flame = "FLAME"
+    case flame96 = "FLAME" // Preserve the original Settings value.
+    case flame80 = "FLAME80"
 
     static let defaultsKey = "mp3Encoder"
 
@@ -15,16 +16,18 @@ nonisolated enum MP3Encoder {
     var bitRateKbps: Int32 {
       switch self {
       case .lame: 128
-      case .flame: 96
+      case .flame96: 96
+      case .flame80: 80
       }
     }
 
-    var title: String { "\(rawValue) (\(bitRateKbps) kbps)" }
+    var usesFLAME: Bool { self != .lame }
+    var title: String { "\(usesFLAME ? "FLAME" : "LAME") (\(bitRateKbps) kbps)" }
   }
 
   static let sampleRate: Int32 = 44_100
 
-  @concurrent static func encode(_ input: URL, to output: URL, preset: Preset) async throws {
+  @concurrent static func encode(_ input: URL, to output: URL, preset: Preset, progress: Progress? = nil) async throws {
     try Task.checkCancellation()
     let asset = AVURLAsset(url: input)
 
@@ -32,11 +35,17 @@ nonisolated enum MP3Encoder {
       throw AudioError(message: "The episode does not contain an audio track.")
     }
 
+    if let progress, let duration = try? await asset.load(.duration), duration.isNumeric {
+      let frames = duration.convertScale(sampleRate, method: .default).value
+      if frames > 0 { progress.totalUnitCount = frames }
+    }
+
     try Task.checkCancellation()
-    try encode(asset: asset, track: track, to: output, preset: preset)
+    try encode(asset: asset, track: track, to: output, preset: preset, progress: progress)
   }
 
-  private static func encode(asset: AVURLAsset, track: AVAssetTrack, to output: URL, preset: Preset) throws {
+  private static func encode(asset: AVURLAsset, track: AVAssetTrack, to output: URL, preset: Preset,
+                             progress: Progress?) throws {
     let trackOutput = AVAssetReaderTrackOutput(track: track, outputSettings: [
       AVFormatIDKey: kAudioFormatLinearPCM,
       AVLinearPCMBitDepthKey: 16,
@@ -87,15 +96,27 @@ nonisolated enum MP3Encoder {
     lame_set_brate(encoder, preset.bitRateKbps)
     lame_set_quality(encoder, 2)
 
-    // FLAME enables its podcast tuning by default at both of our bitrates.
-    guard lame_set_flame_option(encoder, "enabled", preset == .flame ? 1 : 0) == 0,
+    guard lame_set_flame_option(encoder, "enabled", preset.usesFLAME ? 1 : 0) == 0,
           lame_init_params(encoder) >= 0 else {
       throw AudioError(message: "The MP3 encoder could not be initialized.")
     }
 
+    let totalFrames = progress?.totalUnitCount ?? 0
+    let updateInterval = max(1, totalFrames / 1_000)
+    var encodedFrames: Int64 = 0
+    var nextUpdate = updateInterval
     while let sampleBuffer = trackOutput.copyNextSampleBuffer() {
       try Task.checkCancellation()
       try encode(sampleBuffer, with: encoder, to: file)
+
+      if let progress, totalFrames > 0 {
+        encodedFrames += Int64(sampleBuffer.numSamples)
+        if encodedFrames >= nextUpdate {
+          // Leave completion to the exporter once the file is in place.
+          progress.completedUnitCount = min(encodedFrames, totalFrames - 1)
+          nextUpdate = encodedFrames + updateInterval
+        }
+      }
     }
 
     guard reader.status == .completed else {

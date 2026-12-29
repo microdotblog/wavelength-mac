@@ -1,4 +1,5 @@
 import AVFoundation
+import Synchronization
 
 nonisolated struct AudioError: LocalizedError, Sendable {
   let message: String
@@ -127,17 +128,20 @@ nonisolated enum AudioEditing {
     }
   }
 
-  @concurrent static func merge(_ sources: [URL], to output: URL) async throws {
+  @concurrent static func merge(_ sources: [URL], to output: URL, progress: Progress? = nil) async throws {
     guard !sources.isEmpty else {
       throw AudioError(message: "This recording has no segments to merge.")
     }
 
-    let composition = try await composition(of: sources)
+    // Budget 5% each for assembling the timeline and checking the segment formats.
+    let composition = try await composition(of: sources, progress: progress)
+    try Task.checkCancellation()
     try? FileManager.default.removeItem(at: output)
 
-    if try await sharesOneFormat(sources) {
+    if try await sharesOneFormat(sources, progress: progress) {
       do {
-        try await export(composition, preset: AVAssetExportPresetPassthrough, range: nil, to: output)
+        try await export(composition, preset: AVAssetExportPresetPassthrough, range: nil, to: output, progress: progress)
+        if let progress { progress.completedUnitCount = progress.totalUnitCount }
         return
       } catch {
         try? FileManager.default.removeItem(at: output)
@@ -145,10 +149,16 @@ nonisolated enum AudioEditing {
     }
 
     try Task.checkCancellation()
-    try await transcode(composition, to: output)
+    do {
+      try await transcode(composition, to: output, progress: progress)
+    } catch {
+      try? FileManager.default.removeItem(at: output)
+      throw error
+    }
+    if let progress { progress.completedUnitCount = progress.totalUnitCount }
   }
 
-  static func composition(of sources: [URL]) async throws -> AVMutableComposition {
+  static func composition(of sources: [URL], progress: Progress? = nil) async throws -> AVMutableComposition {
     let composition = AVMutableComposition()
 
     guard let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -157,7 +167,8 @@ nonisolated enum AudioEditing {
 
     var cursor = CMTime.zero
 
-    for source in sources {
+    for (index, source) in sources.enumerated() {
+      try Task.checkCancellation()
       let asset = AVURLAsset(url: source)
 
       guard let sourceTrack = try await asset.loadTracks(withMediaType: .audio).first else {
@@ -167,6 +178,9 @@ nonisolated enum AudioEditing {
       let range = try await sourceTrack.load(.timeRange)
       try track.insertTimeRange(range, of: sourceTrack, at: cursor)
       cursor = cursor + range.duration
+      if let progress {
+        advance(progress, from: 0, fraction: 0.05 * Double(index + 1) / Double(sources.count))
+      }
     }
 
     return composition
@@ -176,7 +190,8 @@ nonisolated enum AudioEditing {
     _ asset: AVAsset,
     to output: URL,
     range: CMTimeRange? = nil,
-    outputSettings: [String: any Sendable] = canonicalSettings
+    outputSettings: [String: any Sendable] = canonicalSettings,
+    progress: Progress? = nil
   ) async throws {
     let tracks = try await asset.loadTracks(withMediaType: .audio)
 
@@ -226,7 +241,21 @@ nonisolated enum AudioEditing {
     writer.startSession(atSourceTime: range?.start ?? .zero)
 
     let pump = SamplePump(reader: reader, output: readerOutput, writer: writer, input: writerInput)
-    try await pump.run()
+    if let progress, let duration = try? await asset.load(.duration).seconds, duration.isFinite, duration > 0 {
+      // A failed passthrough may already have advanced the merge. Use only the remaining range.
+      let start = progress.completedUnitCount
+      try await pump.run { buffer in
+        advance(progress, from: start, fraction: buffer.presentationTimeStamp.seconds / duration)
+      }
+    } else {
+      try await pump.run()
+    }
+  }
+
+  private static func advance(_ progress: Progress, from start: Int64, fraction: Double) {
+    guard fraction.isFinite, fraction > 0 else { return }
+    let units = start + Int64(Double(progress.totalUnitCount - start - 1) * min(fraction, 1))
+    if units > progress.completedUnitCount { progress.completedUnitCount = units }
   }
 
   private static func extract(_ asset: AVAsset, range: CMTimeRange, to output: URL) async throws {
@@ -238,7 +267,8 @@ nonisolated enum AudioEditing {
     }
   }
 
-  private static func export(_ asset: AVAsset, preset: String, range: CMTimeRange?, to output: URL) async throws {
+  private static func export(_ asset: AVAsset, preset: String, range: CMTimeRange?, to output: URL,
+                             progress: Progress? = nil) async throws {
     guard let session = AVAssetExportSession(asset: asset, presetName: preset) else {
       throw AudioError(message: "The audio could not be exported.")
     }
@@ -247,13 +277,30 @@ nonisolated enum AudioEditing {
       session.timeRange = range
     }
 
-    try await session.export(to: output, as: .m4a)
+    if let progress {
+      let states = session.states(updateInterval: 0.1)
+      let start = progress.completedUnitCount
+      try await withThrowingTaskGroup(of: Void.self) { group in
+        group.addTask {
+          for await state in states {
+            if case .exporting(let current) = state {
+              advance(progress, from: start, fraction: current.fractionCompleted)
+            }
+          }
+        }
+        defer { group.cancelAll() }
+        try await session.export(to: output, as: .m4a)
+      }
+    } else {
+      try await session.export(to: output, as: .m4a)
+    }
   }
 
-  private static func sharesOneFormat(_ sources: [URL]) async throws -> Bool {
+  private static func sharesOneFormat(_ sources: [URL], progress: Progress?) async throws -> Bool {
     var signature: String?
 
-    for source in sources {
+    for (index, source) in sources.enumerated() {
+      try Task.checkCancellation()
       guard let track = try await AVURLAsset(url: source).loadTracks(withMediaType: .audio).first,
             let description = try await track.load(.formatDescriptions).first,
             let basic = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee else {
@@ -267,6 +314,9 @@ nonisolated enum AudioEditing {
       }
 
       signature = current
+      if let progress {
+        advance(progress, from: 0, fraction: 0.05 + 0.05 * Double(index + 1) / Double(sources.count))
+      }
     }
 
     return true
@@ -279,6 +329,7 @@ private nonisolated final class SamplePump: @unchecked Sendable {
   private let writer: AVAssetWriter
   private let input: AVAssetWriterInput
   private let queue = DispatchQueue(label: "blog.micro.wavelength.transcode")
+  private let cancelled = Atomic(false)
 
   init(reader: AVAssetReader, output: AVAssetReaderOutput, writer: AVAssetWriter, input: AVAssetWriterInput) {
     self.reader = reader
@@ -287,10 +338,26 @@ private nonisolated final class SamplePump: @unchecked Sendable {
     self.input = input
   }
 
-  func run() async throws {
+  func run(onSample: (@Sendable (CMSampleBuffer) -> Void)? = nil) async throws {
+    try await withTaskCancellationHandler {
+      try await processSamples(onSample: onSample)
+    } onCancel: {
+      // AVAssetReader must be stopped on the same queue that reads its samples.
+      cancelled.store(true, ordering: .relaxed)
+    }
+  }
+
+  private func processSamples(onSample: (@Sendable (CMSampleBuffer) -> Void)?) async throws {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       input.requestMediaDataWhenReady(on: queue) { [self] in
         while input.isReadyForMoreMediaData {
+          if cancelled.load(ordering: .relaxed) {
+            reader.cancelReading()
+            input.markAsFinished()
+            writer.cancelWriting()
+            continuation.resume(throwing: CancellationError())
+            return
+          }
           if let buffer = output.copyNextSampleBuffer() {
             if !input.append(buffer) {
               reader.cancelReading()
@@ -298,6 +365,7 @@ private nonisolated final class SamplePump: @unchecked Sendable {
               continuation.resume(throwing: writer.error ?? AudioError(message: "The audio could not be written."))
               return
             }
+            onSample?(buffer)
           } else {
             input.markAsFinished()
 

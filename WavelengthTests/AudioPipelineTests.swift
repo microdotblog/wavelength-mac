@@ -92,7 +92,15 @@ final class AudioPipelineTests {
     let output = AppDirectories.scratchFile("merged")
     created.append(contentsOf: [second.url, output])
 
-    try await AudioEditing.merge([first, second.url], to: output)
+    let progress = Progress(totalUnitCount: 1_000)
+    try await confirmation("Reports progress during mixed-format conversion", expectedCount: 1...) { advanced in
+      let observation = progress.observe(\.completedUnitCount) { progress, _ in
+        if progress.fractionCompleted > 0.1 && progress.fractionCompleted < 1 { advanced() }
+      }
+      defer { observation.invalidate() }
+      try await AudioEditing.merge([first, second.url], to: output, progress: progress)
+    }
+    #expect(progress.isFinished)
 
     #expect(abs(try await AudioEditing.duration(of: output) - 3) < 0.15)
     #expect(try await audioFormat(of: output).mFormatID == kAudioFormatAppleLossless)
@@ -114,15 +122,37 @@ final class AudioPipelineTests {
     #expect(try await AudioEditing.narrationUploadAudio(from: upload) == upload)
   }
 
+  @MainActor @Test func cancellingMixedFormatMergeRemovesPartialAudio() async throws {
+    let first = try await AudioEditing.narrationUploadAudio(from: makeTone(seconds: 1))
+    created.append(first)
+    let second = try await AudioEditing.normalize(makeTone(seconds: 2))
+    let output = AppDirectories.scratchFile("cancelled-merge")
+    created.append(contentsOf: [second.url, output])
+    let progress = Progress(totalUnitCount: 1_000)
+    let task = Task {
+      try await AudioEditing.merge([first, second.url], to: output, progress: progress)
+    }
+    let observation = progress.observe(\.fractionCompleted) { @Sendable progress, _ in
+      if progress.fractionCompleted > 0.2 { task.cancel() }
+    }
+    defer { observation.invalidate() }
+
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(!progress.isFinished)
+    #expect(!FileManager.default.fileExists(atPath: output.path))
+  }
+
   @Test func mp3EncoderPreference() throws {
     let suite = "mp3-encoder-\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
 
     #expect(MP3Encoder.Preset.preferred(in: defaults) == .lame)
-    #expect(MP3Encoder.Preset.allCases.map(\.title) == ["LAME (128 kbps)", "FLAME (96 kbps)"])
-    defaults.set(MP3Encoder.Preset.flame.rawValue, forKey: MP3Encoder.Preset.defaultsKey)
-    #expect(MP3Encoder.Preset.preferred(in: defaults) == .flame)
+    #expect(MP3Encoder.Preset.allCases.map(\.title) == ["LAME (128 kbps)", "FLAME (96 kbps)", "FLAME (80 kbps)"])
+    defaults.set("FLAME", forKey: MP3Encoder.Preset.defaultsKey)
+    #expect(MP3Encoder.Preset.preferred(in: defaults) == .flame96)
+    defaults.set(MP3Encoder.Preset.flame80.rawValue, forKey: MP3Encoder.Preset.defaultsKey)
+    #expect(MP3Encoder.Preset.preferred(in: defaults) == .flame80)
     defaults.set("unknown", forKey: MP3Encoder.Preset.defaultsKey)
     #expect(MP3Encoder.Preset.preferred(in: defaults) == .lame)
   }
@@ -133,7 +163,16 @@ final class AudioPipelineTests {
     let output = AppDirectories.scratchFile("episode", extension: "mp3")
     created.append(contentsOf: [processed.url, output])
 
-    try await AudioExporter.write(processed.url, to: output, type: .mp3, preset: preset)
+    let progress = Progress(totalUnitCount: 1)
+    try await confirmation("Reports intermediate MP3 progress", expectedCount: 1...) { advanced in
+      let observation = progress.observe(\.completedUnitCount) { progress, _ in
+        if progress.fractionCompleted > 0 && progress.fractionCompleted < 1 { advanced() }
+      }
+      defer { observation.invalidate() }
+      try await AudioExporter.write(processed.url, to: output, type: .mp3, preset: preset, progress: progress)
+    }
+    #expect(progress.totalUnitCount == Int64((processed.durationSeconds * 44_100).rounded()))
+    #expect(progress.isFinished)
 
     let basic = try await audioFormat(of: output)
 
@@ -158,9 +197,26 @@ final class AudioPipelineTests {
     created.append(contentsOf: [processed.url, output])
     try Data("previous export".utf8).write(to: output)
 
-    try await AudioExporter.write(processed.url, to: output, type: .mpeg4Audio, preset: .flame)
+    let progress = Progress(totalUnitCount: 1)
+    try await AudioExporter.write(processed.url, to: output, type: .mpeg4Audio, preset: .flame96, progress: progress)
 
+    #expect(progress.isFinished)
     #expect(try Data(contentsOf: output) == Data(contentsOf: processed.url))
+  }
+
+  @Test func streamedCopyTracksBytesAndLeavesCompletionForTheFinalSave() throws {
+    let source = AppDirectories.scratchFile("source")
+    let output = AppDirectories.scratchFile("copy")
+    created.append(contentsOf: [source, output])
+    let data = Data(repeating: 42, count: 2_500_000)
+    try data.write(to: source)
+
+    let progress = Progress(totalUnitCount: 1)
+    try AudioExporter.copyAudio(source, to: output, progress: progress)
+    #expect(progress.totalUnitCount == data.count)
+    #expect(progress.completedUnitCount == data.count - 1)
+    #expect(!progress.isFinished)
+    #expect(try Data(contentsOf: output) == data)
   }
 
   @Test func failedMP3ExportPreservesExistingFile() async throws {
@@ -169,9 +225,11 @@ final class AudioPipelineTests {
     let previous = Data("previous export".utf8)
     try previous.write(to: output)
 
+    let progress = Progress(totalUnitCount: 1)
     await #expect(throws: (any Error).self) {
-      try await AudioExporter.write(AppDirectories.scratchFile("missing"), to: output, type: .mp3, preset: .lame)
+      try await AudioExporter.write(AppDirectories.scratchFile("missing"), to: output, type: .mp3, preset: .lame, progress: progress)
     }
+    #expect(!progress.isFinished)
     #expect(try Data(contentsOf: output) == previous)
   }
 }
@@ -199,6 +257,60 @@ final class EditingFlowTests {
     let processed = try await AudioEditing.normalize(url)
     try? FileManager.default.removeItem(at: url)
     return RecordedTake(url: processed.url, durationSeconds: processed.durationSeconds, waveform: processed.waveform)
+  }
+
+  @Test(arguments: [UTType.mp3, .mpeg4Audio])
+  func exportProgressAdvancesAcrossMergeAndSave(type: UTType) async throws {
+    let session = Session()
+    let library = Library(storage: EpisodeStorage(root: root.appending(path: "episodes")), session: session, posts: PostsStore(session: session))
+    let episode = try library.create(from: try await take(seconds: 2))
+    try library.append(try await take(seconds: 1), to: episode.id)
+    let output = root.appending(path: type == .mp3 ? "test.mp3" : "test.m4a")
+    let progress = Progress(totalUnitCount: 100)
+    try await confirmation("Reports merge progress before writing", expectedCount: 1...) { advanced in
+      let observation = progress.observe(\.fractionCompleted, options: [.old, .new]) { @Sendable progress, change in
+        #expect(!progress.isIndeterminate)
+        #expect((change.newValue ?? 0) >= (change.oldValue ?? 0))
+        if progress.fractionCompleted > 0 && progress.fractionCompleted < 0.15 { advanced() }
+        if progress.isFinished { #expect(FileManager.default.fileExists(atPath: output.path)) }
+      }
+      defer { observation.invalidate() }
+      try await AudioExporter.export(episode.id, library: library, to: output, type: type, preset: .lame, progress: progress)
+    }
+    #expect(progress.fractionCompleted == 1)
+    #expect(progress.isFinished)
+
+    let cached = Progress(totalUnitCount: 100)
+    try await AudioExporter.export(episode.id, library: library, to: output, type: type, preset: .lame, progress: cached)
+    #expect(cached.fractionCompleted == 1)
+    #expect(cached.isFinished)
+  }
+
+  @Test(arguments: [UTType.mp3, .mpeg4Audio])
+  func cancellingExportPreservesExistingFile(type: UTType) async throws {
+    let session = Session()
+    let library = Library(storage: EpisodeStorage(root: root.appending(path: "episodes")), session: session, posts: PostsStore(session: session))
+    let episode = try library.create(from: try await take(seconds: 2))
+    let output = root.appending(path: type == .mp3 ? "test.mp3" : "test.m4a")
+    let previous = Data("previous export".utf8)
+    try previous.write(to: output)
+    let progress = Progress(totalUnitCount: 100)
+    let panel = AudioExporter.progressPanel(filename: output.lastPathComponent, progress: progress)
+    defer { panel.close() }
+    let task = Task {
+      try await AudioExporter.export(episode.id, library: library, to: output, type: type, preset: .lame, progress: progress) {
+        if type == .mpeg4Audio { panel.cancelOperation(nil) }
+      }
+    }
+    panel.onCancel = { task.cancel() }
+    let observation = progress.observe(\.fractionCompleted) { @Sendable progress, _ in
+      if type == .mp3 && progress.fractionCompleted > 0.3 { task.cancel() }
+    }
+    defer { observation.invalidate() }
+
+    await #expect(throws: CancellationError.self) { try await task.value }
+    #expect(!progress.isFinished)
+    #expect(try Data(contentsOf: output) == previous)
   }
 
   @Test func splittingAnEpisodeReplacesTheSegmentAndRemergesAudio() async throws {

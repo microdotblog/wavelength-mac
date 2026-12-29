@@ -5,6 +5,52 @@ import UniformTypeIdentifiers
 @testable import Wavelength
 
 struct AudioExportPanelTests {
+  @MainActor @Test func progressPaletteCanBecomeKeyAndCancelOnce() async throws {
+    let progress = Progress(totalUnitCount: 100)
+    let panel = AudioExporter.progressPanel(filename: "Interview.mp3", progress: progress)
+    defer { panel.close() }
+
+    #expect(panel.isFloatingPanel)
+    #expect(panel.level == .floating)
+    #expect(panel.styleMask.contains(.utilityWindow))
+    #expect(panel.isMovableByWindowBackground)
+    #expect(panel.canBecomeKey)
+    #expect(!panel.styleMask.contains(.nonactivatingPanel))
+    #expect(!panel.styleMask.contains(.closable))
+    let stack = try #require(panel.contentView as? NSStackView)
+    stack.layoutSubtreeIfNeeded()
+    let row = try #require(stack.arrangedSubviews.last as? NSStackView)
+    let bar = try #require(row.arrangedSubviews.first as? NSProgressIndicator)
+    let cancel = try #require(row.arrangedSubviews.last as? NSButton)
+    #expect(cancel.title == "Cancel")
+    #expect(cancel.controlSize == .small)
+    #expect(cancel.keyEquivalent == "\u{1b}")
+    #expect(bar.frame.width > 180)
+    #expect(bar.frame.height > 0)
+    #expect(row.bounds.contains(bar.frame))
+    #expect(row.bounds.contains(cancel.frame))
+    #expect(bar.observedProgress === progress)
+    #expect(!bar.isIndeterminate)
+    #expect(bar.doubleValue == 0)
+
+    let merge = Progress(totalUnitCount: 1_000)
+    progress.addChild(merge, withPendingUnitCount: 80)
+    merge.completedUnitCount = 625
+    for _ in 0..<50 {
+      if !bar.isIndeterminate && bar.doubleValue > 0 { break }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(!bar.isIndeterminate)
+    #expect(bar.doubleValue == bar.maxValue / 2)
+
+    var cancellations = 0
+    panel.onCancel = { cancellations += 1 }
+    cancel.performClick(nil)
+    panel.cancelOperation(nil)
+    #expect(cancellations == 1)
+    #expect(!cancel.isEnabled)
+  }
+
   @MainActor @Test func offersMP3AndM4AWithMP3Selected() {
     let panel = AudioExporter.makePanel(title: "Interview")
     #expect(panel.showsContentTypes)

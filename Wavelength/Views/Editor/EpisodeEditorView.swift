@@ -151,8 +151,7 @@ struct EpisodeEditorView: View {
       defer { isExporting = false }
 
       do {
-        let merged = try await library.mergedAudio(episode.id)
-        try await AudioExporter.save(merged, title: episode.title)
+        try await AudioExporter.save(episode, library: library)
       } catch {
         toasts.show(error.localizedDescription)
       }
@@ -269,15 +268,125 @@ enum AudioExporter {
     return panel
   }
 
-  static func save(_ source: URL, title: String) async throws {
-    let panel = makePanel(title: title)
+  static func save(_ episode: Episode, library: Library) async throws {
+    guard !episode.clips.isEmpty else {
+      throw AudioError(message: "This episode has no audio to export.")
+    }
+
+    let panel = makePanel(title: episode.title)
     guard await panel.begin() == .OK, let destination = panel.url,
           let type = panel.currentContentType else { return }
 
-    try await write(source, to: destination, type: type, preset: .preferred())
+    let preset = MP3Encoder.Preset.preferred()
+    let progress = Progress(totalUnitCount: 100)
+    let window = progressPanel(filename: destination.lastPathComponent, progress: progress)
+    let task = Task {
+      try await export(episode.id, library: library, to: destination, type: type, preset: preset, progress: progress) {
+        window.cancelButton.isEnabled = false
+      }
+    }
+    window.onCancel = { task.cancel() }
+    let showWindow = Task {
+      try await Task.sleep(for: .milliseconds(250))
+      try Task.checkCancellation()
+      NSApp.activate()
+      window.makeKeyAndOrderFront(nil)
+    }
+    defer {
+      showWindow.cancel()
+      window.onCancel = nil
+      window.close()
+    }
+
+    do {
+      try await withTaskCancellationHandler {
+        try await task.value
+      } onCancel: {
+        task.cancel()
+      }
+    } catch where task.isCancelled {
+      return
+    }
+    if window.isVisible {
+      try? await Task.sleep(for: .milliseconds(200))
+    }
   }
 
-  @concurrent static func write(_ source: URL, to destination: URL, type: UTType, preset: MP3Encoder.Preset) async throws {
+  static func export(_ episodeID: String, library: Library, to destination: URL, type: UTType,
+                     preset: MP3Encoder.Preset, progress: Progress, beforeCommit: (@MainActor () -> Void)? = nil) async throws {
+    try Task.checkCancellation()
+    let source = try await library.mergedAudio(episodeID) {
+      // Only allocate merge work on a cache miss. Encoding usually dominates MP3 exports.
+      let merge = Progress(totalUnitCount: 1_000)
+      let mergeUnits = progress.totalUnitCount * (type == .mp3 ? 15 : 80) / 100
+      progress.addChild(merge, withPendingUnitCount: mergeUnits)
+      return merge
+    }
+
+    let writing = Progress(totalUnitCount: 1)
+    // Keep the last percent visible until the staged file is safely in place.
+    let remaining = progress.totalUnitCount - progress.completedUnitCount
+    progress.addChild(writing, withPendingUnitCount: remaining - 1)
+    try await write(source, to: destination, type: type, preset: preset, progress: writing, beforeCommit: beforeCommit)
+    progress.completedUnitCount = progress.totalUnitCount
+  }
+
+  final class ExportPanel: NSPanel {
+    let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
+    var onCancel: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) {
+      guard cancelButton.isEnabled else { return }
+      cancelButton.isEnabled = false
+      title = "Cancelling…"
+      onCancel?()
+    }
+  }
+
+  static func progressPanel(filename: String, progress: Progress) -> ExportPanel {
+    let window = ExportPanel(contentRect: .zero, styleMask: [.titled, .utilityWindow], backing: .buffered, defer: false)
+    let label = NSTextField(labelWithString: filename)
+    label.lineBreakMode = .byTruncatingMiddle
+    let bar = NSProgressIndicator()
+    bar.style = .bar
+    bar.isIndeterminate = false
+    bar.observedProgress = progress
+
+    let cancel = window.cancelButton
+    cancel.controlSize = .small
+    cancel.bezelStyle = .push
+    cancel.keyEquivalent = "\u{1b}"
+    cancel.target = window
+    cancel.action = #selector(NSResponder.cancelOperation(_:))
+
+    let row = NSStackView(views: [bar, cancel])
+    row.spacing = 12
+    let stack = NSStackView(views: [label, row])
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 8
+    stack.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 16, right: 16)
+    row.widthAnchor.constraint(equalToConstant: 300).isActive = true
+    label.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
+
+    window.setContentSize(stack.fittingSize)
+    window.title = "Exporting Audio…"
+    window.isReleasedWhenClosed = false
+    window.isFloatingPanel = true
+    window.isMovableByWindowBackground = true
+    window.hidesOnDeactivate = true
+    window.contentView = stack
+    if let frame = NSApp.mainWindow?.frame {
+      window.setFrameOrigin(NSPoint(x: frame.midX - window.frame.width / 2, y: frame.midY - window.frame.height / 2))
+    } else {
+      window.center()
+    }
+    return window
+  }
+
+  @concurrent static func write(_ source: URL, to destination: URL, type: UTType, preset: MP3Encoder.Preset,
+                                progress: Progress, beforeCommit: (@MainActor () -> Void)? = nil) async throws {
+    try Task.checkCancellation()
     let files = FileManager.default
     // Stage on the destination volume so a failed export leaves any existing file intact.
     let directory = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
@@ -286,16 +395,42 @@ enum AudioExporter {
     let temporary = directory.appending(path: destination.lastPathComponent)
 
     if type == .mp3 {
-      try await MP3Encoder.encode(source, to: temporary, preset: preset)
-    } else {
-      try files.copyItem(at: source, to: temporary)
+      try await MP3Encoder.encode(source, to: temporary, preset: preset, progress: progress)
+    } else if clonefile(source.path, temporary.path, 0) != 0 {
+      // Keep instant APFS clones. For other volumes, report bytes as they are copied.
+      try copyAudio(source, to: temporary, progress: progress)
     }
 
+    // Stop accepting cancellation before replacing the destination.
+    await beforeCommit?()
     try Task.checkCancellation()
     if files.fileExists(atPath: destination.path) {
       _ = try files.replaceItemAt(destination, withItemAt: temporary)
     } else {
       try files.moveItem(at: temporary, to: destination)
+    }
+    progress.completedUnitCount = progress.totalUnitCount
+  }
+
+  nonisolated static func copyAudio(_ source: URL, to destination: URL, progress: Progress) throws {
+    let input = try FileHandle(forReadingFrom: source)
+    defer { try? input.close() }
+    progress.totalUnitCount = max(1, SegmentFolder.fileSize(source))
+    try Data().write(to: destination, options: .withoutOverwriting)
+    let output = try FileHandle(forWritingTo: destination)
+    do {
+      var copied: Int64 = 0
+      while let chunk = try input.read(upToCount: 1_048_576) {
+        try Task.checkCancellation()
+        try output.write(contentsOf: chunk)
+        copied += Int64(chunk.count)
+        // Reserve the last unit until the staged file reaches its destination.
+        progress.completedUnitCount = min(copied, progress.totalUnitCount - 1)
+      }
+      try output.close()
+    } catch {
+      try? output.close()
+      throw error
     }
   }
 }

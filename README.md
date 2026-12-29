@@ -4,7 +4,7 @@
 
 It shares the Micro.blog API and the `episode.json` and `segment-N.m4a` episode layout with the Expo app in `../wavelength-react`. New Mac segments use 44.1 kHz, 16-bit Apple Lossless. Published narrations use AAC in an M4A file.
 
-**File → Export Audio** defaults to MP3. Choose M4A in the save dialog to copy the merged audio without MP3 encoding. MP3 exports, **Episode → Post**, and **Episode → Upload** all use the 44.1 kHz mono preset selected in **Settings → MP3 encoder**. Choose **LAME (128 kbps)**, the default, or **FLAME (96 kbps)** for smaller files.
+**File → Export Audio** defaults to MP3. Choose M4A in the save dialog to copy the merged audio without MP3 encoding. MP3 exports, **Episode → Post**, and **Episode → Upload** all use the 44.1 kHz mono preset selected in **Settings → MP3 encoder**. The default is **LAME (128 kbps)**. For smaller files, choose **FLAME (96 kbps)** or **FLAME (80 kbps)**.
 
 ![Early screenshot on Mac.](https://raw.githubusercontent.com/microdotblog/wavelength-mac/refs/heads/main/screenshot.png)
 
@@ -62,4 +62,4 @@ xcodebuild -project Wavelength.xcodeproj -scheme Wavelength -destination 'platfo
 - `Wavelength/Storage` holds the episode and narration folders and the Keychain.
 - `Wavelength/Audio` holds recording, editing, waveform analysis, MP3 encoding, and playback.
 - `Wavelength/Views` holds the SwiftUI screens.
-- `Packages/LAME` builds both MP3 presets from [FLAME](https://github.com/marcoarment/flame/tree/7f495df1fab3872e51bdd28ddcdc6dec3a5777c1), based on [LAME](https://lame.sourceforge.io/) 4.1 beta 1. The LAME preset disables FLAME's podcast tuning. See the [library license](Packages/LAME/COPYING).
+- `Packages/LAME` builds all MP3 presets from [FLAME](https://github.com/marcoarment/flame/tree/7f495df1fab3872e51bdd28ddcdc6dec3a5777c1), based on [LAME](https://lame.sourceforge.io/) 4.1 beta 1. The LAME preset disables FLAME's podcast tuning. See the [library license](Packages/LAME/COPYING).
