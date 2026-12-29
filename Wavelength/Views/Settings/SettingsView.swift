@@ -64,6 +64,14 @@ private struct RecordingSettings: View {
     return Formatting.fileSize(bytesPerSecond * 30 * 60)
   }
 
+  private var encoderInfo: AttributedString {
+    var text = AttributedString(localized: "[LAME](https://lame.sourceforge.io/) is a long-standing open source MP3 encoder. [FLAME](https://github.com/marcoarment/flame) is a new encoder that achieves the same quality at smaller file sizes.")
+    for run in text.runs where run.link != nil {
+      text[run.range].underlineStyle = .single
+    }
+    return text
+  }
+
   var body: some View {
     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
       GridRow {
@@ -111,7 +119,8 @@ private struct RecordingSettings: View {
           .foregroundStyle(.secondary)
           .help("About MP3 encoders")
           .popover(isPresented: $showingEncoderInfo) {
-            Text("LAME is a long-standing open source MP3 encoder. [FLAME](https://github.com/marcoarment/flame) is a new encoder that achieves the same quality at smaller file sizes.")
+            Text(encoderInfo)
+              .tint(.primary)
               .fixedSize(horizontal: false, vertical: true)
               .frame(width: 260, alignment: .leading)
               .padding(16)
