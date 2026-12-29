@@ -113,17 +113,42 @@ final class AudioPipelineTests {
     #expect(try await AudioEditing.narrationUploadAudio(from: upload) == upload)
   }
 
-  @Test func encodesMonoMP3() async throws {
+  @Test func mp3EncoderPreference() throws {
+    let suite = "mp3-encoder-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    #expect(MP3Encoder.Preset.preferred(in: defaults) == .lame)
+    #expect(MP3Encoder.Preset.allCases.map(\.title) == ["LAME (128 kbps)", "FLAME (96 kbps)"])
+    defaults.set(MP3Encoder.Preset.flame.rawValue, forKey: MP3Encoder.Preset.defaultsKey)
+    #expect(MP3Encoder.Preset.preferred(in: defaults) == .flame)
+    defaults.set("unknown", forKey: MP3Encoder.Preset.defaultsKey)
+    #expect(MP3Encoder.Preset.preferred(in: defaults) == .lame)
+  }
+
+  @Test(arguments: MP3Encoder.Preset.allCases)
+  func encodesMonoMP3(preset: MP3Encoder.Preset) async throws {
     let processed = try await AudioEditing.normalize(makeTone(seconds: 2))
     let output = AppDirectories.scratchFile("episode", extension: "mp3")
+    created.append(contentsOf: [processed.url, output])
 
-    try await MP3Encoder.encode(processed.url, to: output)
+    try await MP3Encoder.encode(processed.url, to: output, preset: preset)
 
     let basic = try await audioFormat(of: output)
 
     #expect(basic.mFormatID == kAudioFormatMPEGLayer3)
     #expect(basic.mChannelsPerFrame == 1)
+    #expect(basic.mSampleRate == 44_100)
     #expect(abs(try await AudioEditing.duration(of: output) - 2) < 0.15)
+
+    // Allow for the MP3 info frame and encoder padding.
+    let expectedBytes = Int64(preset.bitRateKbps) * 1_000 * 2 / 8
+    #expect(abs(SegmentFolder.fileSize(output) - expectedBytes) < 1_500)
+
+    // The last second of the tone is held in FLAME's lookahead until flush.
+    let decoded = try samples(of: output)
+    let lastTenth = decoded.dropFirst(44_100 * 19 / 10 * MemoryLayout<Int16>.size)
+    #expect(lastTenth.contains { $0 != 0 })
   }
 }
 

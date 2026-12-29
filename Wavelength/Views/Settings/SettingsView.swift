@@ -8,7 +8,7 @@ struct SettingsView: View {
       RecordingSettings()
     }
     .padding(24)
-    .frame(width: 470)
+    .frame(width: 490)
     .navigationTitle("Settings")
   }
 }
@@ -42,6 +42,7 @@ private struct AccountSettings: View {
 private struct RecordingSettings: View {
   @AppStorage(Recorder.inputDeviceDefaultsKey) private var deviceUID = ""
   @AppStorage("teleprompterFontSize") private var fontSize = 20
+  @AppStorage(MP3Encoder.Preset.defaultsKey) private var mp3Preset = MP3Encoder.Preset.lame
   @State private var devices: [InputDevice] = []
 
   private let textSizes: [(name: String, points: Int)] = [
@@ -64,7 +65,7 @@ private struct RecordingSettings: View {
           .fixedSize()
           .gridColumnAlignment(.trailing)
         SettingsPopUpButton(label: "Microphone:", selection: $deviceUID, options: microphones)
-          .frame(width: 296)
+          .frame(width: 316)
       }
 
       GridRow {
@@ -75,7 +76,18 @@ private struct RecordingSettings: View {
           selection: $fontSize,
           options: textSizes.map { (name: $0.name, value: $0.points) }
         )
-        .frame(width: 296)
+        .frame(width: 316)
+      }
+
+      GridRow {
+        Text("MP3 encoder:")
+          .fixedSize()
+        SettingsPopUpButton(
+          label: "MP3 encoder:",
+          selection: $mp3Preset,
+          options: MP3Encoder.Preset.allCases.map { (name: $0.title, value: $0) }
+        )
+        .frame(width: 316)
       }
     }
     .onAppear {

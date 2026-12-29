@@ -203,10 +203,11 @@ final class Library {
     onUploadStart: () -> Void,
     progress: @escaping @Sendable (Double) -> Void
   ) async throws -> String {
+    let preset = MP3Encoder.Preset.preferred()
     let merged = try await mergedAudio(id)
     let mp3 = FileManager.default.temporaryDirectory.appending(path: "episode-\(UUID().uuidString).mp3")
     defer { try? FileManager.default.removeItem(at: mp3) }
-    try await MP3Encoder.encode(merged, to: mp3)
+    try await MP3Encoder.encode(merged, to: mp3, preset: preset)
 
     let size = SegmentFolder.fileSize(mp3)
     if Formatting.isOverUploadLimit(size) {

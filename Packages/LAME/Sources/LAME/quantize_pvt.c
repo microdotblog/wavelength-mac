@@ -1,4 +1,10 @@
 /*
+ * Modified on 2026-12-04, 2026-12-05, and 2026-12-16 for FLAME
+ * (https://github.com/marcoarment/flame): near_mono_side_reduction in
+ * reduce_side(); the high-frequency masking cap in calc_xmin(); fast
+ * thread-safe log2/exp2 in athAdjust(). See CHANGES.patch.
+ */
+/*
  *      quantize_pvt source file
  *
  *      Copyright (c) 1999-2002 Takehiro Tominaga
@@ -22,7 +28,7 @@
  * Boston, MA 02111-1307, USA.
  */
 
-/* $Id: quantize_pvt.c,v 1.175 2017/09/06 15:07:30 robert Exp $ */
+/* $Id$ */
 #ifdef HAVE_CONFIG_H
 # include <config.h>
 #endif
@@ -173,7 +179,7 @@ FLOAT   pow20[Q_MAX + Q_MAX2 + 1];
 FLOAT   ipow20[Q_MAX];
 FLOAT   pow43[PRECALC_SIZE];
 /* initialized in first call to iteration_init */
-#ifdef TAKEHIRO_IEEE754_HACK
+#if TAKEHIRO_IEEE754_HACK
 FLOAT   adj43asm[PRECALC_SIZE];
 #else
 FLOAT   adj43[PRECALC_SIZE];
@@ -228,6 +234,30 @@ ATHmdct(SessionConfig_t const *cfg, FLOAT f)
     return ath;
 }
 
+/**
+ * \internal
+ * \brief The lowest absolute threshold over the MDCT lines of one band.
+ * \param cfg         the session; selects the threshold formula.
+ * \param start       the first line of the band.
+ * \param end         the line after the band.
+ * \param samp_freq   the output sample rate, in Hz.
+ * \param half_block  the number of lines of the block: 576 long, 192 short.
+ * \return the threshold, as ATHmdct() returns it.
+ */
+static FLOAT
+ath_band_min(SessionConfig_t const *cfg, int start, int end, FLOAT samp_freq, int half_block)
+{
+    FLOAT   ath = FLOAT_MAX;
+    int     i;
+
+    for (i = start; i < end; i++) {
+        FLOAT const freq = i * samp_freq / (2 * half_block);
+        FLOAT const ATH_f = ATHmdct(cfg, freq); /* freq in kHz */
+        ath = Min(ath, ATH_f);
+    }
+    return ath;
+}
+
 static void
 compute_ath(lame_internal_flags const* gfc)
 {
@@ -236,53 +266,32 @@ compute_ath(lame_internal_flags const* gfc)
     FLOAT  *const ATH_psfb21 = gfc->ATH->psfb21;
     FLOAT  *const ATH_s = gfc->ATH->s;
     FLOAT  *const ATH_psfb12 = gfc->ATH->psfb12;
-    int     sfb, i, start, end;
-    FLOAT   ATH_f;
+    int     sfb, start, end;
     FLOAT const samp_freq = cfg->samplerate_out;
 
     for (sfb = 0; sfb < SBMAX_l; sfb++) {
         start = gfc->scalefac_band.l[sfb];
         end = gfc->scalefac_band.l[sfb + 1];
-        ATH_l[sfb] = FLOAT_MAX;
-        for (i = start; i < end; i++) {
-            FLOAT const freq = i * samp_freq / (2 * 576);
-            ATH_f = ATHmdct(cfg, freq); /* freq in kHz */
-            ATH_l[sfb] = Min(ATH_l[sfb], ATH_f);
-        }
+        ATH_l[sfb] = ath_band_min(cfg, start, end, samp_freq, SAMPLES_PER_GRANULE);
     }
 
     for (sfb = 0; sfb < PSFB21; sfb++) {
         start = gfc->scalefac_band.psfb21[sfb];
         end = gfc->scalefac_band.psfb21[sfb + 1];
-        ATH_psfb21[sfb] = FLOAT_MAX;
-        for (i = start; i < end; i++) {
-            FLOAT const freq = i * samp_freq / (2 * 576);
-            ATH_f = ATHmdct(cfg, freq); /* freq in kHz */
-            ATH_psfb21[sfb] = Min(ATH_psfb21[sfb], ATH_f);
-        }
+        ATH_psfb21[sfb] = ath_band_min(cfg, start, end, samp_freq, SAMPLES_PER_GRANULE);
     }
 
     for (sfb = 0; sfb < SBMAX_s; sfb++) {
         start = gfc->scalefac_band.s[sfb];
         end = gfc->scalefac_band.s[sfb + 1];
-        ATH_s[sfb] = FLOAT_MAX;
-        for (i = start; i < end; i++) {
-            FLOAT const freq = i * samp_freq / (2 * 192);
-            ATH_f = ATHmdct(cfg, freq); /* freq in kHz */
-            ATH_s[sfb] = Min(ATH_s[sfb], ATH_f);
-        }
+        ATH_s[sfb] = ath_band_min(cfg, start, end, samp_freq, 192);
         ATH_s[sfb] *= (gfc->scalefac_band.s[sfb + 1] - gfc->scalefac_band.s[sfb]);
     }
 
     for (sfb = 0; sfb < PSFB12; sfb++) {
         start = gfc->scalefac_band.psfb12[sfb];
         end = gfc->scalefac_band.psfb12[sfb + 1];
-        ATH_psfb12[sfb] = FLOAT_MAX;
-        for (i = start; i < end; i++) {
-            FLOAT const freq = i * samp_freq / (2 * 192);
-            ATH_f = ATHmdct(cfg, freq); /* freq in kHz */
-            ATH_psfb12[sfb] = Min(ATH_psfb12[sfb], ATH_f);
-        }
+        ATH_psfb12[sfb] = ath_band_min(cfg, start, end, samp_freq, 192);
         /*not sure about the following */
         ATH_psfb12[sfb] *= (gfc->scalefac_band.s[13] - gfc->scalefac_band.s[12]);
     }
@@ -310,15 +319,6 @@ compute_ath(lame_internal_flags const* gfc)
     /*  work in progress, don't rely on it too much
      */
     gfc->ATH->floor = 10. * log10(ATHmdct(cfg, -1.));
-
-    /*
-       {   FLOAT g=10000, t=1e30, x;
-       for ( f = 100; f < 10000; f++ ) {
-       x = ATHmdct( cfg, f );
-       if ( t > x ) t = x, g = f;
-       }
-       printf("min=%g\n", g);
-       } */
 }
 
 
@@ -352,7 +352,7 @@ iteration_init(lame_internal_flags * gfc)
         for (i = 1; i < PRECALC_SIZE; i++)
             pow43[i] = pow((FLOAT) i, 4.0 / 3.0);
 
-#ifdef TAKEHIRO_IEEE754_HACK
+#if TAKEHIRO_IEEE754_HACK
         adj43asm[0] = 0.0;
         for (i = 1; i < PRECALC_SIZE; i++)
             adj43asm[i] = i - 0.5 - pow(0.5 * (pow43[i - 1] + pow43[i]), 0.75);
@@ -362,9 +362,9 @@ iteration_init(lame_internal_flags * gfc)
         adj43[i] = 0.5;
 #endif
         for (i = 0; i < Q_MAX; i++)
-            ipow20[i] = pow(2.0, (double) (i - 210) * -0.1875);
+            ipow20[i] = pow(2.0, (double) (i - GLOBAL_GAIN_UNITY) * -0.1875);
         for (i = 0; i <= Q_MAX + Q_MAX2; i++)
-            pow20[i] = pow(2.0, (double) (i - 210 - Q_MAX2) * 0.25);
+            pow20[i] = pow(2.0, (double) (i - GLOBAL_GAIN_UNITY - Q_MAX2) * 0.25);
 
         huffman_init(gfc);
         init_xrpow_core_init(gfc);
@@ -421,13 +421,37 @@ iteration_init(lame_internal_flags * gfc)
 
 
 
+/**
+ * @internal
+ * @brief A bit count computed in floating point, as an int within [lo, hi].
+ *
+ * The value is limited before the conversion, because the conversion of a
+ * value that does not fit into an int is undefined.
+ *
+ * @param bits the count
+ * @param lo   the smallest result
+ * @param hi   the largest result, at least @a lo
+ * @return @a bits truncated toward zero and clamped to [lo, hi]
+ */
+int
+bits_in_range(FLOAT bits, int lo, int hi)
+{
+    if (bits >= hi)
+        return hi;
+    if (bits > lo)
+        return (int) bits;
+    return lo;
+}
+
+
 /************************************************************************
  * allocate bits among 2 channels based on PE
  * mt 6/99
  * bugfixes rh 8/01: often allocated more than the allowed 4095 bits
  ************************************************************************/
 int
-on_pe(lame_internal_flags * gfc, const FLOAT pe[][2], int targ_bits[2], int mean_bits, int gr, int cbr)
+on_pe(lame_internal_flags * gfc, const FLOAT pe[2][2], int targ_bits[2], int mean_bits, int gr,
+      int gr0_spent)
 {
     SessionConfig_t const *const cfg = &gfc->cfg;
     int     extra_bits = 0, tbits, bits;
@@ -436,7 +460,7 @@ on_pe(lame_internal_flags * gfc, const FLOAT pe[][2], int targ_bits[2], int mean
     int     ch;
 
     /* allocate targ_bits for granule */
-    ResvMaxBits(gfc, mean_bits, &tbits, &extra_bits, cbr);
+    ResvMaxBits(gfc, mean_bits, &tbits, &extra_bits, gr0_spent);
     max_bits = tbits + extra_bits;
     if (max_bits > MAX_BITS_PER_GRANULE) /* hard limit per granule */
         max_bits = MAX_BITS_PER_GRANULE;
@@ -447,13 +471,9 @@ on_pe(lame_internal_flags * gfc, const FLOAT pe[][2], int targ_bits[2], int mean
          ******************************************************************/
         targ_bits[ch] = Min(MAX_BITS_PER_CHANNEL, tbits / cfg->channels_out);
 
-        add_bits[ch] = targ_bits[ch] * pe[gr][ch] / 700.0 - targ_bits[ch];
-
         /* at most increase bits by 1.5*average */
-        if (add_bits[ch] > mean_bits * 3 / 4)
-            add_bits[ch] = mean_bits * 3 / 4;
-        if (add_bits[ch] < 0)
-            add_bits[ch] = 0;
+        add_bits[ch] = bits_in_range(targ_bits[ch] * pe[gr][ch] / 700.0 - targ_bits[ch],
+                                     0, mean_bits * 3 / 4);
 
         if (add_bits[ch] + targ_bits[ch] > MAX_BITS_PER_CHANNEL)
             add_bits[ch] = Max(0, MAX_BITS_PER_CHANNEL - targ_bits[ch]);
@@ -491,10 +511,12 @@ on_pe(lame_internal_flags * gfc, const FLOAT pe[][2], int targ_bits[2], int mean
 
 
 void
-reduce_side(int targ_bits[2], FLOAT ms_ener_ratio, int mean_bits, int max_bits)
+reduce_side(int targ_bits[2], FLOAT ms_ener_ratio, int mean_bits, int max_bits, int near_mono_side_reduction)
 {
     int     move_bits;
     FLOAT   fac;
+    FLOAT   t = 1;           /* 1 = regular stereo, 0 = side channel negligible */
+    int     side_floor = 125;
 
     assert(max_bits <= MAX_BITS_PER_GRANULE);
     assert(targ_bits[0] + targ_bits[1] <= MAX_BITS_PER_GRANULE);
@@ -509,6 +531,23 @@ reduce_side(int targ_bits[2], FLOAT ms_ener_ratio, int mean_bits, int max_bits)
     if (fac > .5)
         fac = .5;
 
+    if (near_mono_side_reduction) {
+        /* Forecast: when side energy is < -30 dB of the total (e.g. mono
+         * stretches of a podcast mixed in stereo, with independent dither per
+         * channel), the stock 66/33 split and 125-bit side floor waste up to a
+         * quarter of the bitrate on noise. Ramp (in log energy) from stock
+         * behaviour at -30 dB to giving the side's entire share to mid at
+         * -40 dB. Stereo inserts (music, effects) are typically > -20 dB and
+         * get stock behaviour; this is evaluated per granule. */
+        FLOAT const lo = 1e-4f, hi = 1e-3f;
+        if (ms_ener_ratio <= lo)
+            t = 0;
+        else if (ms_ener_ratio < hi)
+            t = log(ms_ener_ratio / lo) / log(hi / lo);
+        fac = t * fac + (1 - t) * 1.0f;
+        side_floor = (int) (t * 125);
+    }
+
     /* number of bits to move from side channel to mid channel */
     /*    move_bits = fac*targ_bits[1];  */
     move_bits = fac * .5 * (targ_bits[0] + targ_bits[1]);
@@ -519,9 +558,9 @@ reduce_side(int targ_bits[2], FLOAT ms_ener_ratio, int mean_bits, int max_bits)
     if (move_bits < 0)
         move_bits = 0;
 
-    if (targ_bits[1] >= 125) {
+    if (targ_bits[1] >= side_floor) {
         /* dont reduce side channel below 125 bits */
-        if (targ_bits[1] - move_bits > 125) {
+        if (targ_bits[1] - move_bits > side_floor) {
 
             /* if mid channel already has 2x more than average, dont bother */
             /* mean_bits = bits per granule (for both channels) */
@@ -530,8 +569,8 @@ reduce_side(int targ_bits[2], FLOAT ms_ener_ratio, int mean_bits, int max_bits)
             targ_bits[1] -= move_bits;
         }
         else {
-            targ_bits[0] += targ_bits[1] - 125;
-            targ_bits[1] = 125;
+            targ_bits[0] += targ_bits[1] - side_floor;
+            targ_bits[1] = side_floor;
         }
     }
 
@@ -547,10 +586,49 @@ reduce_side(int targ_bits[2], FLOAT ms_ener_ratio, int mean_bits, int max_bits)
 
 
 /**
- *  Robert Hegemann 2001-04-27:
- *  this adjusts the ATH, keeping the original noise floor
- *  affects the higher frequencies more than the lower ones
+ *  \brief Lowers the ATH value \a x according to the loudness \a a.
+ *
+ *  The part of \a x (in dB) above \a athFloor is scaled by a factor that gets
+ *  smaller for quieter granules, so the floor stays the same. High ATH values
+ *  change most, and these occur at high frequencies.
+ *
+ *  Robert Hegemann 2001-04-27
  */
+
+static inline float
+qp_fast_log2f(float x)
+{
+    union { float f; uint32_t u; } v;
+    int     e;
+    float   m, r;
+    v.f = x;
+    e = (int) ((v.u >> 23) & 0xFFu) - 127;
+    v.u = (v.u & 0x007FFFFFu) | 0x3F800000u;
+    m = v.f;
+    r = (m - 1.0f) / (m + 1.0f);
+    {
+        float const r2 = r * r;
+        float const l2 = 2.8853900818f * r * (1.0f + r2 * (0.33333333f + r2 * (0.20000000f + r2 * 0.14285714f)));
+        return (float) e + l2;
+    }
+}
+
+static inline float
+qp_fast_exp2f(float x)
+{
+    union { float f; uint32_t u; } v;
+    int     k;
+    float   f, p;
+    if (x < -126.0f)
+        return 0.0f;
+    if (x > 127.0f)
+        x = 127.0f;
+    k = (int) floorf(x);
+    f = x - (float) k;
+    p = 1.0f + f * (0.69314718f + f * (0.24022651f + f * (0.05550411f + f * (0.00961813f + f * 0.00133336f))));
+    v.u = (uint32_t) (k + 127) << 23;
+    return p * v.f;
+}
 
 FLOAT
 athAdjust(FLOAT a, FLOAT x, FLOAT athFloor, float ATHfixpoint)
@@ -559,18 +637,18 @@ athAdjust(FLOAT a, FLOAT x, FLOAT athFloor, float ATHfixpoint)
      */
     FLOAT const o = 90.30873362f;
     FLOAT const p = (ATHfixpoint < 1.f) ? 94.82444863f : ATHfixpoint;
-    FLOAT   u = FAST_LOG10_X(x, 10.0f);
+    FLOAT   u = qp_fast_log2f(x) * 3.0102999566f;
     FLOAT const v = a * a;
     FLOAT   w = 0.0f;
     u -= athFloor;      /* undo scaling */
     if (v > 1E-20f)
-        w = 1.f + FAST_LOG10_X(v, 10.0f / o);
+        w = 1.f + qp_fast_log2f(v) * (3.0102999566f / o);
     if (w < 0)
         w = 0.f;
     u *= w;
     u += athFloor + o - p; /* redo scaling */
 
-    return powf(10.f, 0.1f * u);
+    return qp_fast_exp2f(0.3321928095f * u);
 }
 
 
@@ -578,6 +656,59 @@ athAdjust(FLOAT a, FLOAT x, FLOAT athFloor, float ATHfixpoint)
 /*************************************************************************/
 /*            calc_xmin                                                  */
 /*************************************************************************/
+
+/**
+ * \internal
+ * \brief Returns the highest spectral line of a granule that needs coding.
+ *
+ * That is the highest line above 1e-12, rounded up to an odd line in a long
+ * block or to the end of its group of six in short blocks. Below 44 kHz,
+ * without sfb21_extra, it is no higher than the last band LAME codes.
+ *
+ * \param gfc       the encoder.
+ * \param cod_info  the granule, with its spectrum and block type.
+ * \return the index of the line.
+ */
+static int
+find_max_nonzero_coeff(lame_internal_flags const *gfc, gr_info const *cod_info)
+{
+    SessionConfig_t const *const cfg = &gfc->cfg;
+    const FLOAT *const xr = cod_info->granule.xr;
+    int     max_nonzero = 0;
+    int     k;
+
+    for (k = 575; k > 0; --k) {
+        if (fabs(xr[k]) > 1e-12f) {
+            max_nonzero = k;
+            break;
+        }
+    }
+    if (cod_info->granule.block_type != SHORT_TYPE) { /* NORM, START or STOP type, but not SHORT */
+        max_nonzero |= 1; /* only odd numbers */
+    }
+    else {
+        max_nonzero /= 6; /* 3 short blocks */
+        max_nonzero *= 6;
+        max_nonzero += 5;
+    }
+
+    if (gfc->sv_qnt.sfb21_extra == 0 && cfg->samplerate_out < 44000) {
+      int const sfb_l = (cfg->samplerate_out <= 8000) ? SBPSY_l_8KHZ : SBPSY_l;
+      int const sfb_s = (cfg->samplerate_out <= 8000) ? SBPSY_s_8KHZ : SBPSY_s;
+      int   limit = 575;
+      /* NORM, START or STOP type, but not SHORT */
+      if (cod_info->granule.block_type != SHORT_TYPE) {
+          limit = gfc->scalefac_band.l[sfb_l]-1;
+      }
+      else {
+          limit = 3*gfc->scalefac_band.s[sfb_s]-1;
+      }
+      if (max_nonzero > limit) {
+          max_nonzero = limit;
+      }
+    }
+    return max_nonzero;
+}
 
 /*
   Calculate the allowed distortion for each scalefactor band,
@@ -592,26 +723,22 @@ calc_xmin(lame_internal_flags const *gfc,
           III_psy_ratio const *const ratio, gr_info * const cod_info, FLOAT * pxmin)
 {
     SessionConfig_t const *const cfg = &gfc->cfg;
-    int     sfb, gsfb, j = 0, ath_over = 0, k;
+    int     sfb, gsfb, j = 0, ath_over = 0;
     ATH_t const *const ATH = gfc->ATH;
-    const FLOAT *const xr = cod_info->xr;
-    int     max_nonzero;
+    const FLOAT *const xr = cod_info->granule.xr;
 
-    for (gsfb = 0; gsfb < cod_info->psy_lmax; gsfb++) {
-        FLOAT   en0, xmin;
+    for (gsfb = 0; gsfb < cod_info->granule.psy_lmax; gsfb++) {
+        FLOAT   en0, xmin, ath_l;
         FLOAT   rh1, rh2, rh3;
         int     width, l;
 
         xmin = athAdjust(ATH->adjust_factor, ATH->l[gsfb], ATH->floor, cfg->ATHfixpoint);
+        ath_l = xmin;
         xmin *= gfc->sv_qnt.longfact[gsfb];
 
-        width = cod_info->width[gsfb];
+        width = cod_info->granule.width[gsfb];
         rh1 = xmin / width;
-#ifdef DBL_EPSILON
         rh2 = DBL_EPSILON;
-#else
-        rh2 = 2.2204460492503131e-016;
-#endif
         en0 = 0.0;
         for (l = 0; l < width; ++l) {
             FLOAT const xa = xr[j++];
@@ -632,7 +759,10 @@ calc_xmin(lame_internal_flags const *gfc,
             rh3 = rh2;
         }
         xmin = rh3;
-        {
+        /* ATHonly keeps the ATH computed above and drops the masking the
+           psychoacoustic model derived from the signal, which is what the
+           setting asks for. */
+        if (!cfg->ATHonly) {
             FLOAT const e = ratio->en.l[gsfb];
             if (e > 1e-12f) {
                 FLOAT   x;
@@ -642,67 +772,41 @@ calc_xmin(lame_internal_flags const *gfc,
                     xmin = x;
             }
         }
+        if (cfg->hf_masking_cap > 0 && en0 > ath_l
+            && gfc->scalefac_band.l[gsfb] * (FLOAT) cfg->samplerate_out * (1.0f / 1152.0f) >= cfg->hf_masking_cap_freq) {
+            /* Forecast: don't let audible HF bands be quantized away entirely */
+            FLOAT const cap = en0 * cfg->hf_masking_cap;
+            if (xmin > cap)
+                xmin = cap;
+        }
         xmin = Max(xmin, DBL_EPSILON);
-        cod_info->energy_above_cutoff[gsfb] = (en0 > xmin+1e-14f) ? 1 : 0;
+        cod_info->granule.energy_above_cutoff[gsfb] = (en0 > xmin+1e-14f) ? 1 : 0;
         *pxmin++ = xmin;
     }                   /* end of long block loop */
 
 
 
 
-    /*use this function to determine the highest non-zero coeff */
-    max_nonzero = 0;
-    for (k = 575; k > 0; --k) {
-        if (fabs(xr[k]) > 1e-12f) {
-            max_nonzero = k;
-            break;
-        }
-    }
-    if (cod_info->block_type != SHORT_TYPE) { /* NORM, START or STOP type, but not SHORT */
-        max_nonzero |= 1; /* only odd numbers */
-    }
-    else {
-        max_nonzero /= 6; /* 3 short blocks */
-        max_nonzero *= 6;
-        max_nonzero += 5;
-    }
-
-    if (gfc->sv_qnt.sfb21_extra == 0 && cfg->samplerate_out < 44000) {
-      int const sfb_l = (cfg->samplerate_out <= 8000) ? 17 : 21;
-      int const sfb_s = (cfg->samplerate_out <= 8000) ?  9 : 12;
-      int   limit = 575;
-      if (cod_info->block_type != SHORT_TYPE) { /* NORM, START or STOP type, but not SHORT */
-          limit = gfc->scalefac_band.l[sfb_l]-1;
-      }
-      else {
-          limit = 3*gfc->scalefac_band.s[sfb_s]-1;
-      }
-      if (max_nonzero > limit) {
-          max_nonzero = limit;
-      }
-    }
-    cod_info->max_nonzero_coeff = max_nonzero;
+    cod_info->granule.max_nonzero_coeff = find_max_nonzero_coeff(gfc, cod_info);
 
 
 
-    for (sfb = cod_info->sfb_smin; gsfb < cod_info->psymax; sfb++, gsfb += 3) {
+    for (sfb = cod_info->granule.sfb_smin; gsfb < cod_info->granule.psymax; sfb++,
+         gsfb += 3) {
         int     width, b, l;
-        FLOAT   tmpATH;
+        FLOAT   tmpATH, tmpATH_raw;
 
         tmpATH = athAdjust(ATH->adjust_factor, ATH->s[sfb], ATH->floor, cfg->ATHfixpoint);
+        tmpATH_raw = tmpATH;
         tmpATH *= gfc->sv_qnt.shortfact[sfb];
         
-        width = cod_info->width[gsfb];
+        width = cod_info->granule.width[gsfb];
         for (b = 0; b < 3; b++) {
             FLOAT   en0 = 0.0, xmin = tmpATH;
             FLOAT   rh1, rh2, rh3;
 
             rh1 = tmpATH / width;
-#ifdef DBL_EPSILON
             rh2 = DBL_EPSILON;
-#else
-            rh2 = 2.2204460492503131e-016;
-#endif
             for (l = 0; l < width; ++l) {
                 FLOAT const xa = xr[j++];
                 FLOAT const x2 = xa * xa;
@@ -722,7 +826,8 @@ calc_xmin(lame_internal_flags const *gfc,
                 rh3 = rh2;
             }
             xmin = rh3;
-            {
+            /* As above, and ATHshort asks for it on short blocks only. */
+            if (!cfg->ATHonly && !cfg->ATHshort) {
                 FLOAT const e = ratio->en.s[sfb][b];
                 if (e > 1e-12f) {
                     FLOAT   x;
@@ -732,8 +837,14 @@ calc_xmin(lame_internal_flags const *gfc,
                         xmin = x;
                 }
             }
+            if (cfg->hf_masking_cap > 0 && en0 > tmpATH_raw
+                && gfc->scalefac_band.s[sfb] * (FLOAT) cfg->samplerate_out * (1.0f / 384.0f) >= cfg->hf_masking_cap_freq) {
+                FLOAT const cap = en0 * cfg->hf_masking_cap;
+                if (xmin > cap)
+                    xmin = cap;
+            }
             xmin = Max(xmin, DBL_EPSILON);
-            cod_info->energy_above_cutoff[gsfb+b] = (en0 > xmin+1e-14f) ? 1 : 0;
+            cod_info->granule.energy_above_cutoff[gsfb+b] = (en0 > xmin+1e-14f) ? 1 : 0;
             *pxmin++ = xmin;
         }               /* b */
         if (cfg->use_temporal_masking_effect) {
@@ -753,29 +864,29 @@ calc_noise_core_c(const gr_info * const cod_info, int *startline, int l, FLOAT s
 {
     FLOAT   noise = 0;
     int     j = *startline;
-    const int *const ix = cod_info->l3_enc;
+    const int *const ix = cod_info->quant.l3_enc;
 
-    if (j > cod_info->count1) {
+    if (j > cod_info->huffman.count1) {
         while (l--) {
             FLOAT   temp;
-            temp = cod_info->xr[j];
+            temp = cod_info->granule.xr[j];
             j++;
             noise += temp * temp;
-            temp = cod_info->xr[j];
+            temp = cod_info->granule.xr[j];
             j++;
             noise += temp * temp;
         }
     }
-    else if (j > cod_info->big_values) {
+    else if (j > cod_info->huffman.big_values) {
         FLOAT   ix01[2];
         ix01[0] = 0;
         ix01[1] = step;
         while (l--) {
             FLOAT   temp;
-            temp = fabs(cod_info->xr[j]) - ix01[ix[j]];
+            temp = fabs(cod_info->granule.xr[j]) - ix01[ix[j]];
             j++;
             noise += temp * temp;
-            temp = fabs(cod_info->xr[j]) - ix01[ix[j]];
+            temp = fabs(cod_info->granule.xr[j]) - ix01[ix[j]];
             j++;
             noise += temp * temp;
         }
@@ -783,10 +894,10 @@ calc_noise_core_c(const gr_info * const cod_info, int *startline, int l, FLOAT s
     else {
         while (l--) {
             FLOAT   temp;
-            temp = fabs(cod_info->xr[j]) - pow43[ix[j]] * step;
+            temp = fabs(cod_info->granule.xr[j]) - pow43[ix[j]] * step;
             j++;
             noise += temp * temp;
-            temp = fabs(cod_info->xr[j]) - pow43[ix[j]] * step;
+            temp = fabs(cod_info->granule.xr[j]) - pow43[ix[j]] * step;
             j++;
             noise += temp * temp;
         }
@@ -823,16 +934,12 @@ calc_noise(gr_info const *const cod_info,
     FLOAT   tot_noise_db = 0; /*    0 dB relative to masking */
     FLOAT   max_noise = -20.0; /* -200 dB relative to masking */
     int     j = 0;
-    const int *scalefac = cod_info->scalefac;
 
     res->over_SSD = 0;
 
 
-    for (sfb = 0; sfb < cod_info->psymax; sfb++) {
-        int const s =
-            cod_info->global_gain - (((*scalefac++) + (cod_info->preflag ? pretab[sfb] : 0))
-                                     << (cod_info->scalefac_scale + 1))
-            - cod_info->subblock_gain[cod_info->window[sfb]] * 8;
+    for (sfb = 0; sfb < cod_info->granule.psymax; sfb++) {
+        int const s = sfb_quant_step(cod_info, sfb);
         FLOAT const r_l3_xmin = 1.f / *l3_xmin++;
         FLOAT   distort_ = 0.0f;
         FLOAT   noise = 0.0f;
@@ -840,7 +947,7 @@ calc_noise(gr_info const *const cod_info,
         if (prev_noise && (prev_noise->step[sfb] == s)) {
 
             /* use previously computed values */
-            j += cod_info->width[sfb];
+            j += cod_info->granule.width[sfb];
             distort_ = r_l3_xmin * prev_noise->noise[sfb];
 
             noise = prev_noise->noise_log[sfb];
@@ -848,11 +955,11 @@ calc_noise(gr_info const *const cod_info,
         }
         else {
             FLOAT const step = POW20(s);
-            l = cod_info->width[sfb] >> 1;
+            l = cod_info->granule.width[sfb] >> 1;
 
-            if ((j + cod_info->width[sfb]) > cod_info->max_nonzero_coeff) {
+            if ((j + cod_info->granule.width[sfb]) > cod_info->granule.max_nonzero_coeff) {
                 int     usefullsize;
-                usefullsize = cod_info->max_nonzero_coeff - j + 1;
+                usefullsize = cod_info->granule.max_nonzero_coeff - j + 1;
 
                 if (usefullsize > 0)
                     l = usefullsize >> 1;
@@ -881,12 +988,6 @@ calc_noise(gr_info const *const cod_info,
         }
         *distort++ = distort_;
 
-        if (prev_noise) {
-            /* save noise values */
-            prev_noise->global_gain = cod_info->global_gain;;
-        }
-
-
         /*tot_noise *= Max(noise, 1E-20); */
         tot_noise_db += noise;
 
@@ -903,6 +1004,9 @@ calc_noise(gr_info const *const cod_info,
         }
         max_noise = Max(max_noise, noise);
 
+    }
+    if (prev_noise) {
+        prev_noise->global_gain = cod_info->quant.global_gain;
     }
 
     res->over_count = over;
@@ -940,25 +1044,27 @@ set_pinfo(lame_internal_flags const *gfc,
     int     sfb, sfb2;
     int     j, i, l, start, end, bw;
     FLOAT   en0, en1;
-    FLOAT const ifqstep = (cod_info->scalefac_scale == 0) ? .5 : 1.0;
-    int const *const scalefac = cod_info->scalefac;
+    FLOAT const ifqstep = (cod_info->quant.scalefac_scale == 0) ? .5 : 1.0;
+    int const *const scalefac = cod_info->quant.scalefac;
 
-    FLOAT   l3_xmin[SFBMAX], xfsf[SFBMAX];
+    /* calc_xmin() and calc_noise() fill the bands below psymax; the bands above
+       it are shown as 0 */
+    FLOAT   l3_xmin[SFBMAX] = { 0 }, xfsf[SFBMAX] = { 0 };
     calc_noise_result noise;
 
     (void) calc_xmin(gfc, ratio, cod_info, l3_xmin);
     (void) calc_noise(cod_info, l3_xmin, xfsf, &noise, 0);
 
     j = 0;
-    sfb2 = cod_info->sfb_lmax;
-    if (cod_info->block_type != SHORT_TYPE && !cod_info->mixed_block_flag)
+    sfb2 = cod_info->granule.sfb_lmax;
+    if (cod_info->granule.block_type != SHORT_TYPE && !cod_info->granule.mixed_block_flag)
         sfb2 = 22;
     for (sfb = 0; sfb < sfb2; sfb++) {
         start = gfc->scalefac_band.l[sfb];
         end = gfc->scalefac_band.l[sfb + 1];
         bw = end - start;
         for (en0 = 0.0; j < end; j++)
-            en0 += cod_info->xr[j] * cod_info->xr[j];
+            en0 += cod_info->granule.xr[j] * cod_info->granule.xr[j];
         en0 /= bw;
         /* convert to MDCT units */
         en1 = 1e15;     /* scaling so it shows up on FFT plot */
@@ -974,7 +1080,7 @@ set_pinfo(lame_internal_flags const *gfc,
 
         /* there is no scalefactor bands >= SBPSY_l */
         gfc->pinfo->LAMEsfb[gr][ch][sfb] = 0;
-        if (cod_info->preflag && sfb >= 11)
+        if (cod_info->quant.preflag && sfb >= 11)
             gfc->pinfo->LAMEsfb[gr][ch][sfb] = -ifqstep * pretab[sfb];
 
         if (sfb < SBPSY_l) {
@@ -983,15 +1089,15 @@ set_pinfo(lame_internal_flags const *gfc,
         }
     }                   /* for sfb */
 
-    if (cod_info->block_type == SHORT_TYPE) {
+    if (cod_info->granule.block_type == SHORT_TYPE) {
         sfb2 = sfb;
-        for (sfb = cod_info->sfb_smin; sfb < SBMAX_s; sfb++) {
+        for (sfb = cod_info->granule.sfb_smin; sfb < SBMAX_s; sfb++) {
             start = gfc->scalefac_band.s[sfb];
             end = gfc->scalefac_band.s[sfb + 1];
             bw = end - start;
             for (i = 0; i < 3; i++) {
                 for (en0 = 0.0, l = start; l < end; l++) {
-                    en0 += cod_info->xr[j] * cod_info->xr[j];
+                    en0 += cod_info->granule.xr[j] * cod_info->granule.xr[j];
                     j++;
                 }
                 en0 = Max(en0 / bw, 1e-20);
@@ -1012,7 +1118,7 @@ set_pinfo(lame_internal_flags const *gfc,
 
                 /* there is no scalefactor bands >= SBPSY_s */
                 gfc->pinfo->LAMEsfb_s[gr][ch][3 * sfb + i]
-                    = -2.0 * cod_info->subblock_gain[i];
+                    = -2.0 * cod_info->quant.subblock_gain[i];
                 if (sfb < SBPSY_s) {
                     gfc->pinfo->LAMEsfb_s[gr][ch][3 * sfb + i] -= ifqstep * scalefac[sfb2];
                 }
@@ -1020,9 +1126,10 @@ set_pinfo(lame_internal_flags const *gfc,
             }
         }
     }                   /* block type short */
-    gfc->pinfo->LAMEqss[gr][ch] = cod_info->global_gain;
-    gfc->pinfo->LAMEmainbits[gr][ch] = cod_info->part2_3_length + cod_info->part2_length;
-    gfc->pinfo->LAMEsfbits[gr][ch] = cod_info->part2_length;
+    gfc->pinfo->LAMEqss[gr][ch] = cod_info->quant.global_gain;
+    gfc->pinfo->LAMEmainbits[gr][ch]
+        = cod_info->huffman.part2_3_length + cod_info->quant.part2_length;
+    gfc->pinfo->LAMEsfbits[gr][ch] = cod_info->quant.part2_length;
 
     gfc->pinfo->over[gr][ch] = noise.over_count;
     gfc->pinfo->max_noise[gr][ch] = noise.max_noise * 10.0;
@@ -1055,20 +1162,22 @@ set_frame_pinfo(lame_internal_flags * gfc, const III_psy_ratio ratio[2][2])
         for (ch = 0; ch < cfg->channels_out; ch++) {
             gr_info *const cod_info = &gfc->l3_side.tt[gr][ch];
             int     scalefac_sav[SFBMAX];
-            memcpy(scalefac_sav, cod_info->scalefac, sizeof(scalefac_sav));
+            memcpy(scalefac_sav, cod_info->quant.scalefac,
+                   sizeof(scalefac_sav));
 
             /* reconstruct the scalefactors in case SCFSI was used 
              */
             if (gr == 1) {
                 int     sfb;
-                for (sfb = 0; sfb < cod_info->sfb_lmax; sfb++) {
-                    if (cod_info->scalefac[sfb] < 0) /* scfsi */
-                        cod_info->scalefac[sfb] = gfc->l3_side.tt[0][ch].scalefac[sfb];
+                for (sfb = 0; sfb < cod_info->granule.sfb_lmax; sfb++) {
+                    if (cod_info->quant.scalefac[sfb] < 0) /* scfsi */
+                        cod_info->quant.scalefac[sfb] = gfc->l3_side.tt[0][ch].quant.scalefac[sfb];
                 }
             }
 
             set_pinfo(gfc, cod_info, &ratio[gr][ch], gr, ch);
-            memcpy(cod_info->scalefac, scalefac_sav, sizeof(scalefac_sav));
+            memcpy(cod_info->quant.scalefac, scalefac_sav,
+                   sizeof(scalefac_sav));
         }               /* for ch */
     }                   /* for gr */
 }

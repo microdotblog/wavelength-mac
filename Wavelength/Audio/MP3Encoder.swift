@@ -2,10 +2,29 @@ import AVFoundation
 import LAME
 
 nonisolated enum MP3Encoder {
-  static let bitRateKbps: Int32 = 128
+  enum Preset: String, CaseIterable, Sendable {
+    case lame = "LAME"
+    case flame = "FLAME"
+
+    static let defaultsKey = "mp3Encoder"
+
+    static func preferred(in defaults: UserDefaults = .standard) -> Self {
+      defaults.string(forKey: defaultsKey).flatMap(Self.init(rawValue:)) ?? .lame
+    }
+
+    var bitRateKbps: Int32 {
+      switch self {
+      case .lame: 128
+      case .flame: 96
+      }
+    }
+
+    var title: String { "\(rawValue) (\(bitRateKbps) kbps)" }
+  }
+
   static let sampleRate: Int32 = 44_100
 
-  @concurrent static func encode(_ input: URL, to output: URL) async throws {
+  @concurrent static func encode(_ input: URL, to output: URL, preset: Preset) async throws {
     try Task.checkCancellation()
     let asset = AVURLAsset(url: input)
 
@@ -14,10 +33,10 @@ nonisolated enum MP3Encoder {
     }
 
     try Task.checkCancellation()
-    try encode(asset: asset, track: track, to: output)
+    try encode(asset: asset, track: track, to: output, preset: preset)
   }
 
-  private static func encode(asset: AVURLAsset, track: AVAssetTrack, to output: URL) throws {
+  private static func encode(asset: AVURLAsset, track: AVAssetTrack, to output: URL, preset: Preset) throws {
     let trackOutput = AVAssetReaderTrackOutput(track: track, outputSettings: [
       AVFormatIDKey: kAudioFormatLinearPCM,
       AVLinearPCMBitDepthKey: 16,
@@ -65,10 +84,12 @@ nonisolated enum MP3Encoder {
     lame_set_out_samplerate(encoder, sampleRate)
     lame_set_mode(encoder, MONO)
     lame_set_VBR(encoder, vbr_off)
-    lame_set_brate(encoder, bitRateKbps)
+    lame_set_brate(encoder, preset.bitRateKbps)
     lame_set_quality(encoder, 2)
 
-    guard lame_init_params(encoder) >= 0 else {
+    // FLAME enables its podcast tuning by default at both of our bitrates.
+    guard lame_set_flame_option(encoder, "enabled", preset == .flame ? 1 : 0) == 0,
+          lame_init_params(encoder) >= 0 else {
       throw AudioError(message: "The MP3 encoder could not be initialized.")
     }
 
@@ -81,7 +102,8 @@ nonisolated enum MP3Encoder {
       throw reader.error ?? AudioError(message: "The episode audio could not be decoded.")
     }
 
-    var flush = [UInt8](repeating: 0, count: 7_200)
+    // FLAME also emits its buffered lookahead frames during the final flush.
+    var flush = [UInt8](repeating: 0, count: Int(wavelengthFlushBufferSize))
     let flushed = lame_encode_flush(encoder, &flush, Int32(flush.count))
 
     guard flushed >= 0 else {

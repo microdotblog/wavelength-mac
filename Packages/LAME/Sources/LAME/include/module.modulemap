@@ -1,0 +1,4 @@
+module LAME {
+  header "WavelengthLAME.h"
+  export *
+}

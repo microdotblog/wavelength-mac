@@ -1,5 +1,57 @@
+/*
+ * Modified on 2026-12-04, 2026-12-05, 2026-12-10, 2026-12-12, and 2026-12-13 for FLAME
+ * (https://github.com/marcoarment/flame): fields for the options added to
+ * lame.h. See CHANGES.patch.
+ */
 #ifndef LAME_GLOBAL_FLAGS_H
 #define LAME_GLOBAL_FLAGS_H
+
+#include "lame.h"
+#include "machine.h"
+
+/* FLAME quantizer options, see lame_set_flame_option() */
+typedef struct {
+    int     enabled;
+    int     lookahead;
+    float   p, alpha, tilt;
+    float   kappa, hole_db, hole_p;
+    float   tau, rho1, rho2;
+    float   endval, ptstep, fine;
+    int     gdown, gup, iters;
+    float   mask_blend, mask_tonal, mask_up, mask_lo;
+    float   hf_offset, side_mask;
+    float   hf_rolloff, stereo_hf, stereo_p_hi;
+    float   p_hi, alpha_band, hyst, nn_scale, mus_nn_scale;
+    float   hole_lam_cap, side_kappa, side_hfcap;
+    int     rdoq, sf_polish;
+    int     reset_frame;
+    int     scfsi;
+    int     verbose;
+    int     side_cut;        /* balance-gated energy-preserving HF side folding start sfb (0=off, e.g. 15) */
+    float   air_mono;        /* frequency-ramped diffuse count1 air strength from sfb 17 (0=off) */
+    int     stereo_air;      /* extend diffuse HF coding to both channels, starting at long sfb 14 */
+    float   air_target;      /* override diffuse count1 air energy target fraction (0=default) */
+    float   quad_bias;       /* dynamic count1 4-tuple quad-packing bias (0=default) */
+    float   short_air;       /* short-block HF diffuse count1 air strength for sfb>=9 (0=off) */
+    int     c1_fill;         /* Pass 2b exact RDOQ 0->1 quad-completion inside active HF count1 quads */
+    float   sfb21_w;         /* sfb21 distortion weight multiplier (0=1.0 unchanged) */
+    float   msfix_hi_hz;     /* frequency above which msfix smoothly relaxes (0=flat) */
+    int     rdo_ms;          /* 1=true RDO MS vs LR frame selection; 2=+LR-frame HF side folding */
+    float   ms_bias;         /* RDO MS vs LR bias: pick LR if J_LR * ms_bias < J_MS (0->1.0) */
+    float   erb_mix;         /* 0..1 blend from Bark width to Glasberg-Moore ERB width */
+    float   mid_boost;       /* smooth Gaussian dB emphasis centered at 2.5 kHz (1-5 kHz) */
+    int     lr_side_nn;      /* 1=compute virtual M/S stereo ratio for NN on LR frames */
+    int     start_stop_fold; /* 1=allow balance-gated HF side folding on START/STOP blocks */
+    int     short_rdoq;      /* 1=enable Pass 1-3 RDOQ on SHORT_TYPE granules */
+    int     scfsi_polish;    /* 1=joint gr0/gr1 sf_polish on shared scfsi bands */
+    int     mixed_blocks;    /* 1=ISO/IEC 11172-3 mixed_block_flag=1 on MPEG-1 transients */
+    float   mid_env;         /* 1-5 kHz (sfb 5..16) envelope-preservation env_beta strength */
+    int     mid_env_mode;    /* 0=flat mid_env, 1=(1-0.5*ton)*mid_env, 2=ton*mid_env */
+    float   side_kappa_mid;  /* Side-channel 1-5 kHz hole penalty gated on wide stereo */
+    float   mld_scale;       /* BMLD cb_mld multiplier in psymodel.c (0->1.0) */
+    float   ms_pe_ratio;     /* PE ratio for MS vs LR in choose_mode_ext (0->1.00) */
+    float   w3_scale;        /* Wave 3 residual neural controller scale (default 0 -> 1.0 when active, <0 -> off) */
+} flame_params_t;
 
 #ifndef lame_internal_flags_defined
 #define lame_internal_flags_defined
@@ -26,6 +78,8 @@ typedef enum short_block_e {
 ***********************************************************************/
 struct lame_global_struct {
     unsigned int class_id;
+    int     lame_allocated_gfp; /* is this struct owned by calling
+                                   program or lame?                     */
 
     /* input description */
     unsigned long num_samples; /* number of samples. default=2^32-1           */
@@ -148,6 +202,27 @@ struct lame_global_struct {
     float   attackthre;      /* attack threshold for L/R/M channel */
     float   attackthre_s;    /* attack threshold for S channel */
 
+    /* Forecast extensions */
+    float   hf_masking_cap_db;    /* 0 = off */
+    float   hf_masking_cap_freq;  /* Hz */
+    int     near_mono_side_reduction;
+    int     cbr_keep_bit_budget;
+    flame_params_t flame;
+    flame_params_t flame_option_set; /* explicit per-instance overrides, including zero */
+    struct {
+        unsigned cbr_keep_bit_budget : 1;
+        unsigned noise_shaping_amp : 1;
+        unsigned near_mono_side_reduction : 1;
+        unsigned quant_comp : 1;
+        unsigned lowpassfreq : 1;
+        unsigned lowpasswidth : 1;
+        unsigned hf_masking_cap_db : 1;
+        unsigned hf_masking_cap_freq : 1;
+        unsigned attackthre : 1;
+        unsigned msfix : 1;
+    } podcast_option_set;
+    int     noise_shaping_amp;    /* -1 = from quality */
+
 
     struct {
         void    (*msgf) (const char *format, va_list ap);
@@ -160,9 +235,6 @@ struct lame_global_struct {
     /* provided because they may be of use to calling application           */
   /************************************************************************/
 
-    int     lame_allocated_gfp; /* is this struct owned by calling
-                                   program or lame?                     */
-
 
 
   /**************************************************************************/
@@ -171,12 +243,20 @@ struct lame_global_struct {
     lame_internal_flags *internal_flags;
 
 
+    /* The deprecated selection, kept for the families that still gate
+       something.  MMX and 3DNow! have no state here: nothing in this library
+       consults them, so storing a flag would only be able to mislead a caller
+       into thinking it had turned something off. */
     struct {
-        int     mmx;
-        int     amd3dnow;
-        int     sse;
-
+        unsigned int sse:1;
+        unsigned int avx2:1;
     } asm_optimizations;
+
+    /* Which vector routines this instance was asked to run: a vector_impl_t
+       value, or VECTOR_IMPL_AUTO for "whatever the machine offers", which is
+       the default and reproduces the behaviour that predates the request.
+       Validated where it is set, so lame_init_params() can take it as given. */
+    int     vector_routines_request;
 };
 
 int     is_lame_global_flags_valid(const lame_global_flags * gfp);

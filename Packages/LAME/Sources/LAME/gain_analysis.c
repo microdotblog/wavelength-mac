@@ -1,4 +1,10 @@
 /*
+ * Modified on 2026-12-16 for FLAME
+ * (https://github.com/marcoarment/flame): ARM NEON 4-step block-recurrence
+ * acceleration of filterYule/filterButter ReplayGain filters. See
+ * CHANGES.patch.
+ */
+/*
  *  ReplayGainAnalysis - analyzes input samples and give the recommended dB change
  *  Copyright (C) 2001 David Robinson and Glen Sawyer
  *  Improvements and optimizations added by Frank Klemm, and by Marcel Muller 
@@ -26,8 +32,9 @@
  *    -- credit him for all the _good_ programming ;)
  *
  *
- *  For an explanation of the concepts and the basic algorithms involved, go to:
- *    http://www.replaygain.org/
+ *  For an explanation of the concepts and the basic algorithms involved, see
+ *  David Robinson's ReplayGain proposal (2001), kept as the ReplayGain
+ *  specification on the Hydrogenaudio wiki.
  */
 
 /*
@@ -51,12 +58,7 @@
  *  will return the recommended dB level change for all samples analyzed
  *  SINCE THE LAST TIME you called GetTitleGain() OR InitGainAnalysis().
  *
- *    GetAlbumGain()
- *
- *  will return the recommended dB level change for all samples analyzed
- *  since InitGainAnalysis() was called and finalized with GetTitleGain().
- *
- *  Pseudo-code to process an album:
+ *  Pseudo-code to process several songs:
  *
  *    Float_t       l_samples [4096];
  *    Float_t       r_samples [4096];
@@ -70,7 +72,6 @@
  *            AnalyzeSamples ( left_samples, right_samples, num_samples, 2 );
  *        fprintf ("Recommended dB change for song %2d: %+6.2f dB\n", i, GetTitleGain() );
  *    }
- *    fprintf ("Recommended dB change for whole album: %+6.2f dB\n", GetAlbumGain() );
  */
 
 /*
@@ -99,11 +100,15 @@
 #include "lame.h"
 #include "machine.h"
 #include "gain_analysis.h"
+#if defined(__aarch64__) && !defined(TAKEHIRO_IEEE754_HACK_DOUBLE)
+#include <arm_neon.h>
+#define GA_NEON 1
+#endif
 
 /* for each filter: */
 /* [0] 48 kHz, [1] 44.1 kHz, [2] 32 kHz, [3] 24 kHz, [4] 22050 Hz, [5] 16 kHz, [6] 12 kHz, [7] is 11025 Hz, [8] 8 kHz */
 
-#ifdef WIN32
+#ifdef _MSC_VER
 #pragma warning ( disable : 4305 )
 #endif
 
@@ -137,55 +142,463 @@ static const Float_t ABButter[9][multiple_of(4, 2 * BUTTER_ORDER + 1)] = {
 
 /*lint -restore */
 
-#ifdef WIN32
+#ifdef _MSC_VER
 #pragma warning ( default : 4305 )
 #endif
+
+/**
+ * \internal
+ * \brief Computes one output sample of the Yule filter.
+ *
+ * filterYule() and filterYule2() use it for every channel.
+ *
+ * \param input   the input sample. The 10 samples before it are read too.
+ * \param output  where the output sample goes. The 10 outputs before it are
+ *                read.
+ * \param kernel  the filter coefficients.
+ * \param result  the variable that gets the output sample.
+ */
+#define YULE_SAMPLE(input, output, kernel, result)                                  \
+    do {                                                                            \
+        Float_t y0 =  (input)[-10] * (kernel)[ 0];                                  \
+        Float_t y2 =  (input)[ -9] * (kernel)[ 1];                                  \
+        Float_t y4 =  (input)[ -8] * (kernel)[ 2];                                  \
+        Float_t y6 =  (input)[ -7] * (kernel)[ 3];                                  \
+        Float_t s00 = y0 + y2 + y4 + y6;                                            \
+        Float_t y8 =  (input)[ -6] * (kernel)[ 4];                                  \
+        Float_t yA =  (input)[ -5] * (kernel)[ 5];                                  \
+        Float_t yC =  (input)[ -4] * (kernel)[ 6];                                  \
+        Float_t yE =  (input)[ -3] * (kernel)[ 7];                                  \
+        Float_t s01 = y8 + yA + yC + yE;                                            \
+        Float_t yG =  (input)[ -2] * (kernel)[ 8] + (input)[ -1] * (kernel)[ 9];    \
+        Float_t yK =  (input)[  0] * (kernel)[10];                                  \
+                                                                                    \
+        Float_t s1 = s00 + s01 + yG + yK;                                           \
+                                                                                    \
+        Float_t x1 = (output)[-10] * (kernel)[11] + (output)[ -9] * (kernel)[12];   \
+        Float_t x5 = (output)[ -8] * (kernel)[13] + (output)[ -7] * (kernel)[14];   \
+        Float_t x9 = (output)[ -6] * (kernel)[15] + (output)[ -5] * (kernel)[16];   \
+        Float_t xD = (output)[ -4] * (kernel)[17] + (output)[ -3] * (kernel)[18];   \
+        Float_t xH = (output)[ -2] * (kernel)[19] + (output)[ -1] * (kernel)[20];   \
+                                                                                    \
+        Float_t s2 = x1 + x5 + x9 + xD + xH;                                        \
+                                                                                    \
+        (result) = (Float_t)(s1 - s2);                                              \
+    } while (0)
+
+/**
+ * \internal
+ * \brief Computes one output sample of the Butterworth filter.
+ *
+ * filterButter() and filterButter2() use it for every channel.
+ *
+ * \param input   the input sample. The 2 samples before it are read too.
+ * \param output  where the output sample goes. The 2 outputs before it are
+ *                read.
+ * \param kernel  the filter coefficients.
+ * \param result  the variable that gets the output sample.
+ */
+#define BUTTER_SAMPLE(input, output, kernel, result)                                \
+    do {                                                                            \
+        Float_t s1 =  (input)[-2] * (kernel)[0] +  (input)[-1] * (kernel)[2]        \
+                   +  (input)[ 0] * (kernel)[4];                                    \
+        Float_t s2 = (output)[-2] * (kernel)[1] + (output)[-1] * (kernel)[3];       \
+        (result) = (Float_t)(s1 - s2);                                              \
+    } while (0)
 
 /* When calling this procedure, make sure that ip[-order] and op[-order] point to real data! */
 
 static void
 filterYule(const Float_t * input, Float_t * output, size_t nSamples, const Float_t * const kernel)
 {
+#if defined(GA_NEON) && defined(__aarch64__)
+    if (sizeof(Float_t) == 4 && nSamples >= 6) {
+        float const k0 = kernel[0], k1 = kernel[1], k2 = kernel[2], k3 = kernel[3];
+        float const k4 = kernel[4], k5 = kernel[5], k6 = kernel[6], k7 = kernel[7];
+        float const k8 = kernel[8], k9 = kernel[9], k10 = kernel[10];
+        /* 4-step exact block recurrence for 10th-order AR:
+           y[n+r] = sum_{m=0..r} C[r][m]*f[n+m] - sum_{j=0..9} M[r][j]*y[n-1-j]
+           Breaks the 10-tap serial dependency chain into 4-wide NEON vector ops. */
+        float   a[10];
+        float   C[4][4], M[4][10];
+        int     r, j, m;
+        for (j = 0; j < 10; j++)
+            a[j] = kernel[20 - j];
+        for (r = 0; r < 4; r++) {
+            for (m = 0; m < 4; m++) C[r][m] = (m == r) ? 1.0f : 0.0f;
+            for (j = 0; j < 10; j++) M[r][j] = 0.0f;
+            for (j = 1; j <= 10; j++) {
+                float const aj = a[j - 1];
+                if (r - j >= 0) {
+                    for (m = 0; m <= r - j; m++) C[r][m] -= aj * C[r - j][m];
+                    for (m = 0; m < 10; m++) M[r][m] -= aj * M[r - j][m];
+                }
+                else
+                    M[r][j - r - 1] += aj;
+            }
+        }
+        {
+            /* Columns of C and M as 4-lane NEON vectors */
+            float const c0a[4] = { C[0][0], C[1][0], C[2][0], C[3][0] };
+            float const c1a[4] = { 0.0f,    C[1][1], C[2][1], C[3][1] };
+            float const c2a[4] = { 0.0f,    0.0f,    C[2][2], C[3][2] };
+            float const c3a[4] = { 0.0f,    0.0f,    0.0f,    C[3][3] };
+            float32x4_t const vc0 = vld1q_f32(c0a), vc1 = vld1q_f32(c1a);
+            float32x4_t const vc2 = vld1q_f32(c2a), vc3 = vld1q_f32(c3a);
+            float32x4_t vm[10];
+            for (j = 0; j < 10; j++) {
+                float const mj[4] = { M[0][j], M[1][j], M[2][j], M[3][j] };
+                vm[j] = vld1q_f32(mj);
+            }
+            /* y2 = [y-12, y-11, y-10, y-9], y1 = [y-8..y-5], y0 = [y-4..y-1] */
+            float const y2_init[4] = { 0.0f, 0.0f, output[-10], output[-9] };
+            float32x4_t y2 = vld1q_f32(y2_init);
+            float32x4_t y1 = vld1q_f32(output - 8);
+            float32x4_t y0 = vld1q_f32(output - 4);
+            float32x4_t x0 = vld1q_f32(input - 10);
+            float32x4_t x1 = vld1q_f32(input - 6);
+            float32x4_t x2 = vld1q_f32(input - 2);
+            while (nSamples >= 6) {
+                float32x4_t const x3 = vld1q_f32(input + 2);
+                float32x4_t s1 = vmulq_n_f32(x0, k0);
+                float32x4_t acc, p01, p23;
+                s1 = vfmaq_n_f32(s1, vextq_f32(x0, x1, 1), k1);
+                s1 = vfmaq_n_f32(s1, vextq_f32(x0, x1, 2), k2);
+                s1 = vfmaq_n_f32(s1, vextq_f32(x0, x1, 3), k3);
+                s1 = vfmaq_n_f32(s1, x1, k4);
+                s1 = vfmaq_n_f32(s1, vextq_f32(x1, x2, 1), k5);
+                s1 = vfmaq_n_f32(s1, vextq_f32(x1, x2, 2), k6);
+                s1 = vfmaq_n_f32(s1, vextq_f32(x1, x2, 3), k7);
+                s1 = vfmaq_n_f32(s1, x2, k8);
+                s1 = vfmaq_n_f32(s1, vextq_f32(x2, x3, 1), k9);
+                s1 = vfmaq_n_f32(s1, vextq_f32(x2, x3, 2), k10);
+                /* Independent part: C*s1 - M[9..4]*y[n-10..n-5] */
+                acc = vmulq_laneq_f32(vc0, s1, 0);
+                acc = vfmaq_laneq_f32(acc, vc1, s1, 1);
+                acc = vfmaq_laneq_f32(acc, vc2, s1, 2);
+                acc = vfmaq_laneq_f32(acc, vc3, s1, 3);
+                acc = vfmsq_laneq_f32(acc, vm[9], y2, 2);
+                acc = vfmsq_laneq_f32(acc, vm[8], y2, 3);
+                acc = vfmsq_laneq_f32(acc, vm[7], y1, 0);
+                acc = vfmsq_laneq_f32(acc, vm[6], y1, 1);
+                acc = vfmsq_laneq_f32(acc, vm[5], y1, 2);
+                acc = vfmsq_laneq_f32(acc, vm[4], y1, 3);
+                /* Short critical path on y0: 2 parallel FMAs + 1 add + 1 sub */
+                p01 = vfmaq_laneq_f32(vmulq_laneq_f32(vm[3], y0, 0), vm[2], y0, 1);
+                p23 = vfmaq_laneq_f32(vmulq_laneq_f32(vm[1], y0, 2), vm[0], y0, 3);
+                {
+                    float32x4_t const yn = vsubq_f32(acc, vaddq_f32(p01, p23));
+                    vst1q_f32(output, yn);
+                    y2 = y1; y1 = y0; y0 = yn;
+                }
+                x0 = x1; x1 = x2; x2 = x3;
+                input += 4;
+                output += 4;
+                nSamples -= 4;
+            }
+        }
+    }
+#endif
     while (nSamples--) {
-        Float_t y0 =  input[-10] * kernel[ 0];
-        Float_t y2 =  input[ -9] * kernel[ 1];
-        Float_t y4 =  input[ -8] * kernel[ 2];
-        Float_t y6 =  input[ -7] * kernel[ 3];
-        Float_t s00 = y0 + y2 + y4 + y6;
-        Float_t y8 =  input[ -6] * kernel[ 4];
-        Float_t yA =  input[ -5] * kernel[ 5];
-        Float_t yC =  input[ -4] * kernel[ 6];
-        Float_t yE =  input[ -3] * kernel[ 7];
-        Float_t s01 = y8 + yA + yC + yE;
-        Float_t yG =  input[ -2] * kernel[ 8] + input[ -1] * kernel[ 9];
-        Float_t yK =  input[  0] * kernel[10];
-
-        Float_t s1 = s00 + s01 + yG + yK;
-
-        Float_t x1 = output[-10] * kernel[11] + output[ -9] * kernel[12];
-        Float_t x5 = output[ -8] * kernel[13] + output[ -7] * kernel[14];
-        Float_t x9 = output[ -6] * kernel[15] + output[ -5] * kernel[16];
-        Float_t xD = output[ -4] * kernel[17] + output[ -3] * kernel[18];
-        Float_t xH = output[ -2] * kernel[19] + output[ -1] * kernel[20];
-
-        Float_t s2 = x1 + x5 + x9 + xD + xH;
-
-        output[0] = (Float_t)(s1 - s2);
-
+        YULE_SAMPLE(input, output, kernel, output[0]);
         ++output;
         ++input;
     }
 }
 
-static void
-filterButter(const Float_t * input, Float_t * output, size_t nSamples, const Float_t * const kernel)
+static Float_t
+filterButterSum(const Float_t * input, Float_t * output, size_t nSamples, const Float_t * const kernel)
 {
+    Float_t const k0 = kernel[0], k1 = kernel[1], k2 = kernel[2], k3 = kernel[3], k4 = kernel[4];
+    double  sum = 0.0;
+#if defined(GA_NEON) && defined(__aarch64__)
+    if (sizeof(Float_t) == 4 && nSamples >= 4) {
+        float const a1 = k3, a2 = k1;
+        float   C[4][4], M[4][2];
+        int     r, j, m;
+        for (r = 0; r < 4; r++) {
+            for (m = 0; m < 4; m++) C[r][m] = (m == r) ? 1.0f : 0.0f;
+            M[r][0] = M[r][1] = 0.0f;
+            for (j = 1; j <= 2; j++) {
+                float const aj = (j == 1) ? a1 : a2;
+                if (r - j >= 0) {
+                    for (m = 0; m <= r - j; m++) C[r][m] -= aj * C[r - j][m];
+                    M[r][0] -= aj * M[r - j][0];
+                    M[r][1] -= aj * M[r - j][1];
+                }
+                else
+                    M[r][j - r - 1] += aj;
+            }
+        }
+        {
+            float const c0a[4] = { C[0][0], C[1][0], C[2][0], C[3][0] };
+            float const c1a[4] = { 0.0f,    C[1][1], C[2][1], C[3][1] };
+            float const c2a[4] = { 0.0f,    0.0f,    C[2][2], C[3][2] };
+            float const c3a[4] = { 0.0f,    0.0f,    0.0f,    C[3][3] };
+            float const m0a[4] = { M[0][0], M[1][0], M[2][0], M[3][0] };
+            float const m1a[4] = { M[0][1], M[1][1], M[2][1], M[3][1] };
+            float32x4_t const vc0 = vld1q_f32(c0a), vc1 = vld1q_f32(c1a);
+            float32x4_t const vc2 = vld1q_f32(c2a), vc3 = vld1q_f32(c3a);
+            float32x4_t const vm0 = vld1q_f32(m0a), vm1 = vld1q_f32(m1a);
+            float const y0_init[4] = { 0.0f, 0.0f, output[-2], output[-1] };
+            float32x4_t y0 = vld1q_f32(y0_init);
+            float32x4_t x_prev = vld1q_f32(input - 4);
+            float64x2_t vsum0 = vdupq_n_f64(0.0), vsum1 = vdupq_n_f64(0.0);
+            while (nSamples >= 4) {
+                float32x4_t const x_cur = vld1q_f32(input);
+                float32x4_t const xm2 = vextq_f32(x_prev, x_cur, 2);
+                float32x4_t const xm1 = vextq_f32(x_prev, x_cur, 3);
+                float32x4_t const s1 = vfmaq_n_f32(vfmaq_n_f32(vmulq_n_f32(xm2, k0), xm1, k2), x_cur, k4);
+                float32x4_t acc = vmulq_laneq_f32(vc0, s1, 0);
+                float32x4_t p, yn;
+                acc = vfmaq_laneq_f32(acc, vc1, s1, 1);
+                acc = vfmaq_laneq_f32(acc, vc2, s1, 2);
+                acc = vfmaq_laneq_f32(acc, vc3, s1, 3);
+                p = vfmaq_laneq_f32(vmulq_laneq_f32(vm1, y0, 2), vm0, y0, 3);
+                yn = vsubq_f32(acc, p);
+                vst1q_f32(output, yn);
+                {
+                    float64x2_t const dlo = vcvt_f64_f32(vget_low_f32(yn));
+                    float64x2_t const dhi = vcvt_high_f64_f32(yn);
+                    vsum0 = vfmaq_f64(vsum0, dlo, dlo);
+                    vsum1 = vfmaq_f64(vsum1, dhi, dhi);
+                }
+                y0 = yn;
+                x_prev = x_cur;
+                input += 4;
+                output += 4;
+                nSamples -= 4;
+            }
+            sum = vaddvq_f64(vaddq_f64(vsum0, vsum1));
+        }
+    }
+#endif
+    {
+        Float_t xm2 = input[-2], xm1 = input[-1], ym2 = output[-2], ym1 = output[-1];
+        while (nSamples--) {
+            Float_t const x0 = *input++;
+            Float_t const y0 = (xm2 * k0 + xm1 * k2 + x0 * k4) - (ym2 * k1 + ym1 * k3);
+            *output++ = y0;
+            sum += (double) (y0 * y0);
+            xm2 = xm1; xm1 = x0;
+            ym2 = ym1; ym1 = y0;
+        }
+    }
+    return (Float_t) sum;
+}
+
+/**
+ * \internal
+ * \brief Runs the Yule filter over both channels of stereo input in one loop.
+ */
+static void
+filterYule2(const Float_t * inl, const Float_t * inr, Float_t * outl, Float_t * outr,
+            size_t nSamples, const Float_t * const kernel)
+{
+#if defined(GA_NEON) && defined(__aarch64__)
+    if (sizeof(Float_t) == 4 && nSamples >= 6) {
+        float const k0 = kernel[0], k1 = kernel[1], k2 = kernel[2], k3 = kernel[3];
+        float const k4 = kernel[4], k5 = kernel[5], k6 = kernel[6], k7 = kernel[7];
+        float const k8 = kernel[8], k9 = kernel[9], k10 = kernel[10];
+        float   a[10];
+        float   C[4][4], M[4][10];
+        int     r, j, m;
+        for (j = 0; j < 10; j++)
+            a[j] = kernel[20 - j];
+        for (r = 0; r < 4; r++) {
+            for (m = 0; m < 4; m++) C[r][m] = (m == r) ? 1.0f : 0.0f;
+            for (j = 0; j < 10; j++) M[r][j] = 0.0f;
+            for (j = 1; j <= 10; j++) {
+                float const aj = a[j - 1];
+                if (r - j >= 0) {
+                    for (m = 0; m <= r - j; m++) C[r][m] -= aj * C[r - j][m];
+                    for (m = 0; m < 10; m++) M[r][m] -= aj * M[r - j][m];
+                }
+                else
+                    M[r][j - r - 1] += aj;
+            }
+        }
+        {
+            float const c0a[4] = { C[0][0], C[1][0], C[2][0], C[3][0] };
+            float const c1a[4] = { 0.0f,    C[1][1], C[2][1], C[3][1] };
+            float const c2a[4] = { 0.0f,    0.0f,    C[2][2], C[3][2] };
+            float const c3a[4] = { 0.0f,    0.0f,    0.0f,    C[3][3] };
+            float32x4_t const vc0 = vld1q_f32(c0a), vc1 = vld1q_f32(c1a);
+            float32x4_t const vc2 = vld1q_f32(c2a), vc3 = vld1q_f32(c3a);
+            float32x4_t vm[10];
+            for (j = 0; j < 10; j++) {
+                float const mj[4] = { M[0][j], M[1][j], M[2][j], M[3][j] };
+                vm[j] = vld1q_f32(mj);
+            }
+            float const yl2_init[4] = { 0.0f, 0.0f, outl[-10], outl[-9] };
+            float const yr2_init[4] = { 0.0f, 0.0f, outr[-10], outr[-9] };
+            float32x4_t yl2 = vld1q_f32(yl2_init), yl1 = vld1q_f32(outl - 8), yl0 = vld1q_f32(outl - 4);
+            float32x4_t yr2 = vld1q_f32(yr2_init), yr1 = vld1q_f32(outr - 8), yr0 = vld1q_f32(outr - 4);
+            float32x4_t xl0 = vld1q_f32(inl - 10), xl1 = vld1q_f32(inl - 6), xl2 = vld1q_f32(inl - 2);
+            float32x4_t xr0 = vld1q_f32(inr - 10), xr1 = vld1q_f32(inr - 6), xr2 = vld1q_f32(inr - 2);
+            while (nSamples >= 6) {
+                float32x4_t const xl3 = vld1q_f32(inl + 2);
+                float32x4_t const xr3 = vld1q_f32(inr + 2);
+                float32x4_t sl = vmulq_n_f32(xl0, k0), sr = vmulq_n_f32(xr0, k0);
+                float32x4_t accl, accr, pl01, pl23, pr01, pr23;
+                sl = vfmaq_n_f32(sl, vextq_f32(xl0, xl1, 1), k1);
+                sr = vfmaq_n_f32(sr, vextq_f32(xr0, xr1, 1), k1);
+                sl = vfmaq_n_f32(sl, vextq_f32(xl0, xl1, 2), k2);
+                sr = vfmaq_n_f32(sr, vextq_f32(xr0, xr1, 2), k2);
+                sl = vfmaq_n_f32(sl, vextq_f32(xl0, xl1, 3), k3);
+                sr = vfmaq_n_f32(sr, vextq_f32(xr0, xr1, 3), k3);
+                sl = vfmaq_n_f32(sl, xl1, k4);
+                sr = vfmaq_n_f32(sr, xr1, k4);
+                sl = vfmaq_n_f32(sl, vextq_f32(xl1, xl2, 1), k5);
+                sr = vfmaq_n_f32(sr, vextq_f32(xr1, xr2, 1), k5);
+                sl = vfmaq_n_f32(sl, vextq_f32(xl1, xl2, 2), k6);
+                sr = vfmaq_n_f32(sr, vextq_f32(xr1, xr2, 2), k6);
+                sl = vfmaq_n_f32(sl, vextq_f32(xl1, xl2, 3), k7);
+                sr = vfmaq_n_f32(sr, vextq_f32(xr1, xr2, 3), k7);
+                sl = vfmaq_n_f32(sl, xl2, k8);
+                sr = vfmaq_n_f32(sr, xr2, k8);
+                sl = vfmaq_n_f32(sl, vextq_f32(xl2, xl3, 1), k9);
+                sr = vfmaq_n_f32(sr, vextq_f32(xr2, xr3, 1), k9);
+                sl = vfmaq_n_f32(sl, vextq_f32(xl2, xl3, 2), k10);
+                sr = vfmaq_n_f32(sr, vextq_f32(xr2, xr3, 2), k10);
+                accl = vmulq_laneq_f32(vc0, sl, 0); accr = vmulq_laneq_f32(vc0, sr, 0);
+                accl = vfmaq_laneq_f32(accl, vc1, sl, 1); accr = vfmaq_laneq_f32(accr, vc1, sr, 1);
+                accl = vfmaq_laneq_f32(accl, vc2, sl, 2); accr = vfmaq_laneq_f32(accr, vc2, sr, 2);
+                accl = vfmaq_laneq_f32(accl, vc3, sl, 3); accr = vfmaq_laneq_f32(accr, vc3, sr, 3);
+                accl = vfmsq_laneq_f32(accl, vm[9], yl2, 2); accr = vfmsq_laneq_f32(accr, vm[9], yr2, 2);
+                accl = vfmsq_laneq_f32(accl, vm[8], yl2, 3); accr = vfmsq_laneq_f32(accr, vm[8], yr2, 3);
+                accl = vfmsq_laneq_f32(accl, vm[7], yl1, 0); accr = vfmsq_laneq_f32(accr, vm[7], yr1, 0);
+                accl = vfmsq_laneq_f32(accl, vm[6], yl1, 1); accr = vfmsq_laneq_f32(accr, vm[6], yr1, 1);
+                accl = vfmsq_laneq_f32(accl, vm[5], yl1, 2); accr = vfmsq_laneq_f32(accr, vm[5], yr1, 2);
+                accl = vfmsq_laneq_f32(accl, vm[4], yl1, 3); accr = vfmsq_laneq_f32(accr, vm[4], yr1, 3);
+                pl01 = vfmaq_laneq_f32(vmulq_laneq_f32(vm[3], yl0, 0), vm[2], yl0, 1);
+                pl23 = vfmaq_laneq_f32(vmulq_laneq_f32(vm[1], yl0, 2), vm[0], yl0, 3);
+                pr01 = vfmaq_laneq_f32(vmulq_laneq_f32(vm[3], yr0, 0), vm[2], yr0, 1);
+                pr23 = vfmaq_laneq_f32(vmulq_laneq_f32(vm[1], yr0, 2), vm[0], yr0, 3);
+                {
+                    float32x4_t const ynl = vsubq_f32(accl, vaddq_f32(pl01, pl23));
+                    float32x4_t const ynr = vsubq_f32(accr, vaddq_f32(pr01, pr23));
+                    vst1q_f32(outl, ynl);
+                    vst1q_f32(outr, ynr);
+                    yl2 = yl1; yl1 = yl0; yl0 = ynl;
+                    yr2 = yr1; yr1 = yr0; yr0 = ynr;
+                }
+                xl0 = xl1; xl1 = xl2; xl2 = xl3;
+                xr0 = xr1; xr1 = xr2; xr2 = xr3;
+                inl += 4; inr += 4;
+                outl += 4; outr += 4;
+                nSamples -= 4;
+            }
+        }
+    }
+#endif
     while (nSamples--) {
-        Float_t s1 =  input[-2] * kernel[0] +  input[-1] * kernel[2] +  input[ 0] * kernel[4];
-        Float_t s2 = output[-2] * kernel[1] + output[-1] * kernel[3];
-        output[0] = (Float_t)(s1 - s2);
-        ++output;
-        ++input;
+        Float_t l, r;
+        YULE_SAMPLE(inl, outl, kernel, l);
+        YULE_SAMPLE(inr, outr, kernel, r);
+        outl[0] = l;
+        outr[0] = r;
+        ++outl;
+        ++outr;
+        ++inl;
+        ++inr;
+    }
+}
+
+/**
+ * \internal
+ * \brief Runs the Butterworth filter and accumulates L/R squared sums in one pass.
+ */
+static void
+filterButter2Sum(const Float_t * inl, const Float_t * inr, Float_t * outl, Float_t * outr,
+                 size_t nSamples, const Float_t * const kernel, double *sum_l_out, double *sum_r_out)
+{
+    Float_t const k0 = kernel[0], k1 = kernel[1], k2 = kernel[2], k3 = kernel[3], k4 = kernel[4];
+    double  sl = 0.0, sr = 0.0;
+#if defined(GA_NEON) && defined(__aarch64__)
+    if (sizeof(Float_t) == 4 && nSamples >= 4) {
+        float const a1 = k3, a2 = k1;
+        float   C[4][4], M[4][2];
+        int     r, j, m;
+        for (r = 0; r < 4; r++) {
+            for (m = 0; m < 4; m++) C[r][m] = (m == r) ? 1.0f : 0.0f;
+            M[r][0] = M[r][1] = 0.0f;
+            for (j = 1; j <= 2; j++) {
+                float const aj = (j == 1) ? a1 : a2;
+                if (r - j >= 0) {
+                    for (m = 0; m <= r - j; m++) C[r][m] -= aj * C[r - j][m];
+                    M[r][0] -= aj * M[r - j][0];
+                    M[r][1] -= aj * M[r - j][1];
+                }
+                else
+                    M[r][j - r - 1] += aj;
+            }
+        }
+        {
+            float const c0a[4] = { C[0][0], C[1][0], C[2][0], C[3][0] };
+            float const c1a[4] = { 0.0f,    C[1][1], C[2][1], C[3][1] };
+            float const c2a[4] = { 0.0f,    0.0f,    C[2][2], C[3][2] };
+            float const c3a[4] = { 0.0f,    0.0f,    0.0f,    C[3][3] };
+            float const m0a[4] = { M[0][0], M[1][0], M[2][0], M[3][0] };
+            float const m1a[4] = { M[0][1], M[1][1], M[2][1], M[3][1] };
+            float32x4_t const vc0 = vld1q_f32(c0a), vc1 = vld1q_f32(c1a);
+            float32x4_t const vc2 = vld1q_f32(c2a), vc3 = vld1q_f32(c3a);
+            float32x4_t const vm0 = vld1q_f32(m0a), vm1 = vld1q_f32(m1a);
+            float const yl0_init[4] = { 0.0f, 0.0f, outl[-2], outl[-1] };
+            float const yr0_init[4] = { 0.0f, 0.0f, outr[-2], outr[-1] };
+            float32x4_t yl0 = vld1q_f32(yl0_init), yr0 = vld1q_f32(yr0_init);
+            float32x4_t xlp = vld1q_f32(inl - 4), xrp = vld1q_f32(inr - 4);
+            float64x2_t vsl0 = vdupq_n_f64(0.0), vsl1 = vdupq_n_f64(0.0);
+            float64x2_t vsr0 = vdupq_n_f64(0.0), vsr1 = vdupq_n_f64(0.0);
+            while (nSamples >= 4) {
+                float32x4_t const xlc = vld1q_f32(inl), xrc = vld1q_f32(inr);
+                float32x4_t const sl1 = vfmaq_n_f32(vfmaq_n_f32(vmulq_n_f32(vextq_f32(xlp, xlc, 2), k0), vextq_f32(xlp, xlc, 3), k2), xlc, k4);
+                float32x4_t const sr1 = vfmaq_n_f32(vfmaq_n_f32(vmulq_n_f32(vextq_f32(xrp, xrc, 2), k0), vextq_f32(xrp, xrc, 3), k2), xrc, k4);
+                float32x4_t accl = vmulq_laneq_f32(vc0, sl1, 0), accr = vmulq_laneq_f32(vc0, sr1, 0);
+                float32x4_t pl, pr, ynl, ynr;
+                accl = vfmaq_laneq_f32(accl, vc1, sl1, 1); accr = vfmaq_laneq_f32(accr, vc1, sr1, 1);
+                accl = vfmaq_laneq_f32(accl, vc2, sl1, 2); accr = vfmaq_laneq_f32(accr, vc2, sr1, 2);
+                accl = vfmaq_laneq_f32(accl, vc3, sl1, 3); accr = vfmaq_laneq_f32(accr, vc3, sr1, 3);
+                pl = vfmaq_laneq_f32(vmulq_laneq_f32(vm1, yl0, 2), vm0, yl0, 3);
+                pr = vfmaq_laneq_f32(vmulq_laneq_f32(vm1, yr0, 2), vm0, yr0, 3);
+                ynl = vsubq_f32(accl, pl);
+                ynr = vsubq_f32(accr, pr);
+                vst1q_f32(outl, ynl);
+                vst1q_f32(outr, ynr);
+                {
+                    float64x2_t const dllo = vcvt_f64_f32(vget_low_f32(ynl));
+                    float64x2_t const dlhi = vcvt_high_f64_f32(ynl);
+                    float64x2_t const drlo = vcvt_f64_f32(vget_low_f32(ynr));
+                    float64x2_t const drhi = vcvt_high_f64_f32(ynr);
+                    vsl0 = vfmaq_f64(vsl0, dllo, dllo); vsl1 = vfmaq_f64(vsl1, dlhi, dlhi);
+                    vsr0 = vfmaq_f64(vsr0, drlo, drlo); vsr1 = vfmaq_f64(vsr1, drhi, drhi);
+                }
+                yl0 = ynl; yr0 = ynr;
+                xlp = xlc; xrp = xrc;
+                inl += 4; inr += 4; outl += 4; outr += 4;
+                nSamples -= 4;
+            }
+            sl = vaddvq_f64(vaddq_f64(vsl0, vsl1));
+            sr = vaddvq_f64(vaddq_f64(vsr0, vsr1));
+        }
+    }
+#endif
+    {
+        Float_t xml2 = inl[-2], xml1 = inl[-1], yml2 = outl[-2], yml1 = outl[-1];
+        Float_t xmr2 = inr[-2], xmr1 = inr[-1], ymr2 = outr[-2], ymr1 = outr[-1];
+        while (nSamples--) {
+            Float_t const xl = *inl++, xr = *inr++;
+            Float_t const yl = (xml2 * k0 + xml1 * k2 + xl * k4) - (yml2 * k1 + yml1 * k3);
+            Float_t const yr = (xmr2 * k0 + xmr1 * k2 + xr * k4) - (ymr2 * k1 + ymr1 * k3);
+            *outl++ = yl;
+            *outr++ = yr;
+            sl += (double) (yl * yl);
+            sr += (double) (yr * yr);
+            xml2 = xml1; xml1 = xl; yml2 = yml1; yml1 = yl;
+            xmr2 = xmr1; xmr1 = xr; ymr2 = ymr1; ymr1 = yr;
+        }
+        *sum_l_out = sl;
+        *sum_r_out = sr;
     }
 }
 
@@ -265,8 +678,6 @@ InitGainAnalysis(replaygain_t * rgData, long samplefreq)
     rgData->lout = rgData->loutbuf + MAX_ORDER;
     rgData->rout = rgData->routbuf + MAX_ORDER;
 
-    memset(rgData->B, 0, sizeof(rgData->B));
-
     return INIT_GAIN_ANALYSIS_OK;
 }
 
@@ -281,8 +692,7 @@ AnalyzeSamples(replaygain_t * rgData, const Float_t * left_samples, const Float_
     long    batchsamples;
     long    cursamples;
     long    cursamplepos;
-    int     i;
-    Float_t sum_l, sum_r;
+    double  sum_l, sum_r;
 
     if (num_samples == 0)
         return GAIN_ANALYSIS_OK;
@@ -323,44 +733,20 @@ AnalyzeSamples(replaygain_t * rgData, const Float_t * left_samples, const Float_
             curright = right_samples + cursamplepos;
         }
 
-        YULE_FILTER(curleft, rgData->lstep + rgData->totsamp, cursamples,
-                    ABYule[rgData->freqindex]);
-        YULE_FILTER(curright, rgData->rstep + rgData->totsamp, cursamples,
-                    ABYule[rgData->freqindex]);
-
-        BUTTER_FILTER(rgData->lstep + rgData->totsamp, rgData->lout + rgData->totsamp, cursamples,
-                      ABButter[rgData->freqindex]);
-        BUTTER_FILTER(rgData->rstep + rgData->totsamp, rgData->rout + rgData->totsamp, cursamples,
-                      ABButter[rgData->freqindex]);
-
-        curleft = rgData->lout + rgData->totsamp; /* Get the squared values */
-        curright = rgData->rout + rgData->totsamp;
-
-        sum_l = 0;
-        sum_r = 0;
-        i = cursamples & 0x03;
-        while (i--) {
-            Float_t const l = *curleft++;
-            Float_t const r = *curright++;
-            sum_l += l * l;
-            sum_r += r * r;
+        if (num_channels == 2) {
+            filterYule2(curleft, curright, rgData->lstep + rgData->totsamp,
+                        rgData->rstep + rgData->totsamp, cursamples, ABYule[rgData->freqindex]);
+            filterButter2Sum(rgData->lstep + rgData->totsamp, rgData->rstep + rgData->totsamp,
+                             rgData->lout + rgData->totsamp, rgData->rout + rgData->totsamp,
+                             cursamples, ABButter[rgData->freqindex], &sum_l, &sum_r);
         }
-        i = cursamples / 4;
-        while (i--) {
-            Float_t l0 = curleft[0] * curleft[0];
-            Float_t l1 = curleft[1] * curleft[1];
-            Float_t l2 = curleft[2] * curleft[2];
-            Float_t l3 = curleft[3] * curleft[3];
-            Float_t sl = l0 + l1 + l2 + l3;
-            Float_t r0 = curright[0] * curright[0];
-            Float_t r1 = curright[1] * curright[1];
-            Float_t r2 = curright[2] * curright[2];
-            Float_t r3 = curright[3] * curright[3];
-            Float_t sr = r0 + r1 + r2 + r3;
-            sum_l += sl;
-            curleft += 4;
-            sum_r += sr;
-            curright += 4;
+        else {
+            /* Mono is filtered once. Both sums then take the left result. */
+            YULE_FILTER(curleft, rgData->lstep + rgData->totsamp, cursamples,
+                        ABYule[rgData->freqindex]);
+            sum_l = (double) filterButterSum(rgData->lstep + rgData->totsamp, rgData->lout + rgData->totsamp,
+                                             cursamples, ABButter[rgData->freqindex]);
+            sum_r = sum_l;
         }
         rgData->lsum += sum_l;
         rgData->rsum += sum_r;
@@ -447,7 +833,6 @@ GetTitleGain(replaygain_t * rgData)
     retval = analyzeResult(rgData->A, sizeof(rgData->A) / sizeof(*(rgData->A)));
 
     for (i = 0; i < sizeof(rgData->A) / sizeof(*(rgData->A)); i++) {
-        rgData->B[i] += rgData->A[i];
         rgData->A[i] = 0;
     }
 
@@ -462,15 +847,5 @@ GetTitleGain(replaygain_t * rgData)
     rgData->lsum = rgData->rsum = 0.;
     return retval;
 }
-
-#if 0
-static Float_t GetAlbumGain(replaygain_t const* rgData);
-
-Float_t
-GetAlbumGain(replaygain_t const* rgData)
-{
-    return analyzeResult(rgData->B, sizeof(rgData->B) / sizeof(*(rgData->B)));
-}
-#endif
 
 /* end of gain_analysis.c */
