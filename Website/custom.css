@@ -1,0 +1,196 @@
+:root {
+  color-scheme: light;
+  --paper: #faf7f2;
+  --ink: #292d27;
+  --muted: #5f645a;
+  --orange: #e56600;
+  --rule: #deddd3;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  line-height: 1.55;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+a {
+  color: inherit;
+}
+
+a:focus-visible {
+  outline: 3px solid #ad4900;
+  outline-offset: 5px;
+}
+
+.wrap {
+  width: min(73.75rem, calc(100% - clamp(2.5rem, 7vw, 6rem)));
+  margin-inline: auto;
+}
+
+.site-header {
+  border-bottom: 1px solid var(--rule);
+}
+
+.header-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  min-height: 6.25rem;
+  padding-block: 0.5rem;
+}
+
+.header-download {
+  display: grid;
+  justify-items: center;
+  gap: 0.2rem;
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--ink);
+  font-size: 1.8125rem;
+  font-weight: 650;
+  letter-spacing: -0.048em;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.brand img {
+  border-radius: 0.625rem;
+  box-shadow: 0 2px 4px #783e0910;
+}
+
+.brand-period {
+  color: var(--orange);
+}
+
+.intro {
+  max-width: 48rem;
+  margin-inline: auto;
+  text-align: center;
+}
+
+.podcasts {
+  /* Keep the painted waveform visible below the editor window. */
+  background: url("https://wavelength.micro.blog/uploads/2026/waveform-background.png") center top / 100% 113% no-repeat;
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: clamp(1.5rem, 4vw, 3.5rem);
+}
+
+.podcasts .intro {
+  padding-block: clamp(2.75rem, 5vw, 4.5rem) 1.25rem;
+}
+
+h1,
+h2 {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: clamp(1.375rem, 2.875vw, 1.875rem);
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  line-height: 1.12;
+  text-wrap: balance;
+}
+
+.intro p {
+  margin: 0.85rem 0 0;
+  color: var(--muted);
+  font-size: clamp(1rem, 1.8vw, 1.1875rem);
+  text-wrap: pretty;
+}
+
+.download {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 2.5rem;
+  padding: 0.4rem 0.9rem;
+  border-radius: 0.625rem;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.download:hover {
+  background: #41483b;
+}
+
+.requirement {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.screenshot {
+  width: min(100%, 69rem);
+  margin-inline: auto;
+}
+
+.narration {
+  margin-top: clamp(1.75rem, 4vw, 3.5rem);
+}
+
+.narration .intro {
+  margin-bottom: 1.125rem;
+}
+
+.site-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.7rem 1.5rem;
+  margin-top: clamp(1.75rem, 4vw, 3rem);
+  padding-block: 1.5rem 2rem;
+  border-top: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+
+.site-footer a {
+  text-underline-offset: 0.22em;
+}
+
+.site-footer a:hover {
+  color: var(--ink);
+}
+
+@media (max-width: 40rem) {
+  .header-inner {
+    min-height: 4.875rem;
+  }
+
+  .brand {
+    gap: 0.5rem;
+    font-size: clamp(1.1875rem, 4.7vw, 1.5625rem);
+  }
+
+  .brand img {
+    width: clamp(1.75rem, 6.5vw, 2.1875rem);
+    border-radius: 0.5625rem;
+  }
+
+  .download {
+    min-height: 2.75rem;
+    padding-inline: 0.75rem;
+  }
+}
